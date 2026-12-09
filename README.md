@@ -51,6 +51,26 @@ should read live on an agent:
 The agent listens only on `127.0.0.1` of its host (port 8787 by default) and refuses requests without a
 key. The tool `guide` explains the other tools to the agent.
 
+## Types in other languages
+
+SpecBoard writes TypeScript, Zod and JSON Schema itself. For another language, export the shapes as
+JSON Schema (an export file whose name ends in `.json`) and give that file to
+[quicktype](https://github.com/glideapps/quicktype):
+
+```
+npx quicktype --src-lang schema 'types.schema.json#/$defs/' --lang swift --out Types.swift
+```
+
+`#/$defs/` makes a type for each entity, value and enum in the file. Required and optional fields,
+enums, fixed values, arrays, `null` and dates come through. What the generated types do not hold:
+
+- A field that is one of several shapes becomes one type with the fields of all of them. Read the
+  field that tells the shapes apart to know which one a value is. SpecBoard's own TypeScript and Zod
+  keep each shape apart.
+- Defaults, ranges, lengths and counts. Check the data against the same JSON Schema file with a
+  validator.
+- The fields typed `json` become the language's type for any JSON.
+
 ## Build from source
 
 Requirements:

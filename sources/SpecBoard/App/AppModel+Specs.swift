@@ -1,7 +1,7 @@
 import Foundation
 
 /// A spec written from the window (`specboard://SpecBoard/Docs/Design:CardKinds`「仕様（spec）」): its story's fields, and
-/// its scenarios — one added last, its title and steps written, moved up or down, let go of — each by its path, through
+/// its scenarios — one added last, its title and steps written, renamed, moved up or down, let go of — each by its path, through
 /// the tools as MCP writes it.
 extension AppModel {
     /// One of its story's fields (`as`, `iWant`, `soThat`, `about`).
@@ -43,6 +43,28 @@ extension AppModel {
             let path = try cardPath(id)
             _ = try tool("card_update", target: PathText.member(path, name),
                          value: [offset < 0 ? "before" : "after": beside])
+        }
+    }
+
+    /// A scenario given another name (`card_update`'s `name`): the lines from it and the paths that name it follow (the
+    /// core rewrites them).
+    func renameScenario(_ id: String, _ name: String, to new: String) {
+        write {
+            let path = try cardPath(id)
+            _ = try tool("card_update", target: PathText.member(path, name), value: ["name": new])
+        }
+    }
+
+    /// 「名前を変える…」 on a scenario: its name asked for in the name sheet (`nameAsk`) with the name it has in it; a
+    /// name the core refuses (another scenario's) said in the sheet, which stays open.
+    func askScenarioRename(_ id: String, _ name: String) {
+        guard !isReadOnly else { return }
+        nameAsk = NameAsk(title: L10n[.Diagram.specRenameTitle], message: L10n[.Diagram.specRenameMessage],
+                          placeholder: L10n[.Common.wordName], start: name, confirm: L10n[.Common.actionRename],
+                          cancel: L10n[.Common.actionCancelDialog], pathName: true) { _ in }
+        nameAsk?.refusing = { [weak self] typed in
+            guard let self else { return nil }
+            return self.refusal { self.renameScenario(id, name, to: typed) }
         }
     }
 

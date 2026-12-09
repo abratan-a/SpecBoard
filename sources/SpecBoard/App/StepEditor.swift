@@ -125,7 +125,7 @@ struct StepEditor: View {
     private func text(_ value: String?, _ placeholder: String, _ commit: @escaping (String?) -> Void) -> some View {
         if editable {
             CommitField(placeholder, text: value ?? "") { commit($0.isEmpty ? nil : $0) }
-                .id("\(flow.id)|\(node)|\(path)|\(placeholder)|\(value ?? "")")
+                .id("\(flow.id)|\(node)|\(path)|\(placeholder)")
         } else {
             Text(value ?? "—").font(.app(12)).foregroundStyle(value == nil ? .tertiary : .primary)
         }
@@ -189,7 +189,7 @@ struct PathField: View {
             if editable {
                 HStack(spacing: 4) {
                     CommitField(placeholder, text: value ?? "", monospaced: true) { commit($0.isEmpty ? nil : $0) }
-                        .id("\(owner.id)|\(placeholder)|\(value ?? "")")
+                        .id("\(owner.id)|\(placeholder)")
                     PathPickButton(title: L10n[.Nodes.buttonChooseFromProject], systemImage: "list.bullet", detail: model.detail, owner: owner,
                                    wanted: kinds.map { PathWanted(cards: $0) } ?? .data) { commit($0) }
                         .buttonStyle(.borderless)

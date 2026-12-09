@@ -48,7 +48,9 @@ impl Renames {
 /// Every project of the store moved.
 pub fn move_all(conn: &Connection) -> Result<(), String> {
     let projects: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM projects").map_err(sql)?;
+        let mut stmt = conn
+            .prepare_cached("SELECT id FROM projects")
+            .map_err(sql)?;
         stmt.query_map([], |r| r.get(0))
             .map_err(sql)?
             .collect::<Result<_, _>>()
@@ -334,7 +336,7 @@ fn cards_moved(conn: &Connection, project: &str, renames: &Renames) -> Result<Mo
     );
     let rows: Vec<Row> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT rowid, branch_id, id, kind, removed, doc, base FROM card_docs WHERE project_id = ?",
             )
             .map_err(sql)?;
@@ -411,7 +413,7 @@ fn cards_moved(conn: &Connection, project: &str, renames: &Renames) -> Result<Mo
     if !main_changed.is_empty() {
         let prints: Vec<(String, String, String)> = {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT p.branch_id, p.card_id, p.print FROM branch_prints p JOIN branches b ON b.id = p.branch_id WHERE b.project_id = ?",
                 )
                 .map_err(sql)?;
@@ -448,7 +450,7 @@ fn kind_of_before(doc: &Option<Obj>, column: &str) -> String {
 fn frozen_moved(conn: &Connection, project: &str, renames: &Renames) -> Result<(), String> {
     let rows: Vec<(i64, String)> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT rowid, doc FROM branch_frozen WHERE project_id = ? AND tbl = 'card_docs' AND doc IS NOT NULL",
             )
             .map_err(sql)?;
@@ -477,7 +479,7 @@ fn frozen_moved(conn: &Connection, project: &str, renames: &Renames) -> Result<(
 fn history_moved(conn: &Connection, project: &str, renames: &Renames) -> Result<(), String> {
     let rows: Vec<(i64, String, Before)> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT r.rowid, r.tbl, r.before FROM commit_rows r JOIN commits c ON c.id = r.commit_id
                   WHERE c.project_id = ? AND r.tbl IN ('card_docs', 'frozen:card_docs') AND r.before IS NOT NULL",
             )

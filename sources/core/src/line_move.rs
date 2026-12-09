@@ -1058,7 +1058,9 @@ pub fn move_all(conn: &Connection) -> Result<(), String> {
 }
 
 fn projects(conn: &Connection) -> Result<Vec<String>, String> {
-    let mut stmt = conn.prepare("SELECT id FROM projects").map_err(sql)?;
+    let mut stmt = conn
+        .prepare_cached("SELECT id FROM projects")
+        .map_err(sql)?;
     stmt.query_map([], |r| r.get(0))
         .map_err(sql)?
         .collect::<Result<_, _>>()
@@ -1098,7 +1100,7 @@ fn designating(own_lines: &[Value]) -> HashSet<String> {
 /// A project's branches, by id.
 fn branches_of(conn: &Connection, project: &str) -> Result<Vec<String>, String> {
     let mut stmt = conn
-        .prepare("SELECT id FROM branches WHERE project_id = ?")
+        .prepare_cached("SELECT id FROM branches WHERE project_id = ?")
         .map_err(sql)?;
     stmt.query_map([project], |r| r.get(0))
         .map_err(sql)?
@@ -1189,7 +1191,7 @@ fn move_trees(
     for branch in &branches {
         let prints: Vec<(String, String)> = {
             let mut stmt = conn
-                .prepare("SELECT card_id, print FROM branch_prints WHERE branch_id = ?")
+                .prepare_cached("SELECT card_id, print FROM branch_prints WHERE branch_id = ?")
                 .map_err(sql)?;
             stmt.query_map([branch], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(sql)?
@@ -1450,7 +1452,7 @@ pub fn split_project(conn: &Connection, project: &str) -> Result<(), String> {
         })
     };
     let any = conn
-        .prepare("SELECT doc, base FROM card_docs WHERE project_id = ?")
+        .prepare_cached("SELECT doc, base FROM card_docs WHERE project_id = ?")
         .map_err(sql)?
         .query_map([project], |r| {
             Ok((
@@ -1507,7 +1509,7 @@ type Kept = ((String, String), Obj);
 fn history(conn: &Connection, project: &str) -> Result<Vec<Kept>, String> {
     let kept: Vec<(String, String, String)> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT r.commit_id, r.row_id, r.before FROM commit_rows r JOIN commits c ON c.id = r.commit_id WHERE c.project_id = ? AND r.tbl = 'card_docs' AND r.before IS NOT NULL",
             )
             .map_err(sql)?;
@@ -1531,7 +1533,7 @@ pub fn problems(conn: &Connection, only: Option<&str>) -> Result<Vec<String>, St
     type Kept = (String, String, String, Option<String>, Option<String>);
     let rows: Vec<Kept> = {
         let mut stmt = conn
-            .prepare("SELECT project_id, branch_id, name, doc, base FROM card_docs WHERE ?1 IS NULL OR project_id = ?1 ORDER BY project_id, branch_id, name")
+            .prepare_cached("SELECT project_id, branch_id, name, doc, base FROM card_docs WHERE ?1 IS NULL OR project_id = ?1 ORDER BY project_id, branch_id, name")
             .map_err(sql)?;
         stmt.query_map([only], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))

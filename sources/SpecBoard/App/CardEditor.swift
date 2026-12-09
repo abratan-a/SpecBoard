@@ -38,6 +38,24 @@ struct CardEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
+            if let compared = model.compared(schema.id) {
+                CompareBand(model: model, card: schema)
+                if !CardCompare.listsChanges(schema) {
+                    comparedRows(compared)
+                } else {
+                    rows
+                }
+            } else {
+                rows
+            }
+            if editable {
+                Divider()
+                adder
+            }
+        }
+    }
+
+    private var rows: some View {
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -87,11 +105,77 @@ struct CardEditor: View {
             .task(id: "\(schema.id)|\(model.detail?.relations.count ?? 0)") {
                 prefixes = model.detail.map { schemaPaths($0, id: schema.id) } ?? []
             }
-            if editable {
-                Divider()
-                adder
+    }
+
+    // MARK: - Compared
+
+    /// Its fields compared with main, read only: each added, changed or taken out marked where it stands, the type
+    /// and the badges it had under one that changed; the arrows' place brought into sight.
+    private func comparedRows(_ compared: CardCompare.Compared) -> some View {
+        let lit = model.compareLitPlace
+        return ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(CardCompare.fieldLines(compared)) { line in
+                        VStack(alignment: .leading, spacing: 0) {
+                            if line.change == .remove {
+                                removedRow(line)
+                            } else {
+                                FieldRow(model: model, schemaId: schema.id, field: line.field, depth: line.depth,
+                                         dotted: line.path, open: true, editable: false, prefixes: prefixes,
+                                         onToggleFold: {}, onUnfold: {}, onPick: { pick(line.field.id) },
+                                         onNavigate: onNavigate)
+                                if line.oldType != nil || !line.addedBadges.isEmpty || !line.removedBadges.isEmpty {
+                                    was(line)
+                                }
+                            }
+                        }
+                        .compareMark(line.change, lit: lit == line.anchor, signed: true)
+                        .id(line.anchor)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .onChange(of: model.compareLitPlace) { _, lit in
+                guard let lit, lit.hasPrefix("row:") || lit.hasPrefix("gone:") else { return }
+                withAnimation(.easeOut(duration: 0.15)) { scroll.scrollTo(lit, anchor: .center) }
             }
         }
+        .task(id: "\(schema.id)|\(model.detail?.relations.count ?? 0)") {
+            prefixes = model.detail.map { schemaPaths($0, id: schema.id) } ?? []
+        }
+    }
+
+    /// A field the branch took out, as main has it: its name and type struck through in red.
+    private func removedRow(_ line: CardCompare.FieldLine) -> some View {
+        let red = ChangeMark.Tint.red.color
+        return HStack(spacing: 8) {
+            Text(line.field.name).font(.app(11.5, design: .monospaced)).strikethrough().foregroundStyle(red)
+            Text(CardCompare.typeWord(line.field)).font(.app(11, design: .monospaced)).strikethrough()
+                .foregroundStyle(red.opacity(0.8))
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, Self.nameInset(line.depth)).padding(.trailing, 14).padding(.vertical, 6)
+    }
+
+    /// Where `FieldRow` writes a field's name at `depth`: its padding, rails and disclosure before it.
+    private static func nameInset(_ depth: Int) -> CGFloat { 40 + CGFloat(depth) * 13 }
+
+    /// Under a changed field: the type main has, and the badges it took on (green) and let go of (red).
+    private func was(_ line: CardCompare.FieldLine) -> some View {
+        HStack(spacing: 6) {
+            if let old = line.oldType {
+                Text(L10n[.CardEditor.compareWas(old)]).strikethrough().foregroundStyle(ChangeMark.Tint.red.color)
+            }
+            ForEach(line.removedBadges, id: \.self) { badge in
+                Text("−" + badge).strikethrough().foregroundStyle(ChangeMark.Tint.red.color)
+            }
+            ForEach(line.addedBadges, id: \.self) { badge in
+                Text("+" + badge).foregroundStyle(ChangeMark.Tint.green.color)
+            }
+        }
+        .font(.app(10.5, design: .monospaced))
+        .padding(.leading, Self.nameInset(line.depth)).padding(.trailing, 14).padding(.bottom, 5)
     }
 
     // MARK: - Header
@@ -112,7 +196,21 @@ struct CardEditor: View {
                 CardTools(model: model, card: schema, editable: editable, onNavigate: onNavigate)
             }
 
-            if !schema.description.isEmpty {
+            if let compared = model.compared(schema.id), let said = CardCompare.description(compared) {
+                // Its description changed: main's struck through, then the branch's.
+                VStack(alignment: .leading, spacing: 2) {
+                    if !said.was.isEmpty {
+                        Text(said.was).strikethrough().foregroundStyle(ChangeMark.Tint.red.color)
+                    }
+                    if !said.now.isEmpty {
+                        Text(said.now).foregroundStyle(ChangeMark.Tint.green.color)
+                    }
+                }
+                .font(.app(11.5))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 6)
+                .compareMark(.change, lit: model.compareLit == "field:description")
+            } else if !schema.description.isEmpty {
                 Text(schema.description)
                     .font(.app(11.5))
                     .foregroundStyle(.secondary)

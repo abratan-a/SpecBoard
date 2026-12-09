@@ -541,6 +541,78 @@
         }
       }
     },
+    "typedOver.leftMessage" : {
+      "comment" : "Message of the dialog asked when a text field left the screen while what it holds was written elsewhere as it was typed in; the first argument is what was typed, the second what is there now.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What you typed: %1$@\nWhat is there now: %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打った文: %1$@\n今の文: %2$@"
+          }
+        }
+      }
+    },
+    "typedOver.said" : {
+      "comment" : "Said under a text field when what it holds was written elsewhere while it was being typed in: nothing was written.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This was changed elsewhere while you were typing."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "入力中にほかで書き換えられました"
+          }
+        }
+      }
+    },
+    "typedOver.takeTheirs" : {
+      "comment" : "Button under a text field written elsewhere while typed in: shows what was written there and writes nothing.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Take theirs"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今の文にする"
+          }
+        }
+      }
+    },
+    "typedOver.writeMine" : {
+      "comment" : "Button under a text field written elsewhere while typed in: writes what was typed over it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Write mine"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自分の文で上書き"
+          }
+        }
+      }
+    },
     "word.agent" : {
       "comment" : "The word for an agent on another host.",
       "extractionState" : "manual",

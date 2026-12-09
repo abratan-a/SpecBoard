@@ -1,8 +1,8 @@
 //! What MCP may do in a project (`specboard://SpecBoard/Docs/Design:DesignAccess` §6): an item for each tool
 //! that writes, each allowed, asked of a person each time, or denied — the project's own setting, which the
 //! window sets (`mcp_writes_set`) by item or by group and MCP only reads (`project_read`'s `mcpAsk` and
-//! `mcpDenied`). Every item is allowed but ten (the writing rules, the slug, main's root's name, the working
-//! directories' paths, the exports' made, changed and let go, their folders, and undoing another writer's
+//! `mcpDenied`). Every item is allowed but nine (the writing rules, the slug, main's root's name, the working
+//! directories' paths, the exports' changed and let go, their folders, and undoing another writer's
 //! commit), asked each time, until a
 //! person says otherwise; a call that touches a denied item is refused, naming each, and writes nothing; one
 //! that touches an asked item asks a person through the window when it says `request: true` (`App::ask`), and
@@ -12,7 +12,7 @@
 
 use crate::common;
 
-use common::{call, op};
+use common::{call, op, place};
 use serde_json::{Value, json};
 use specboard_core::{App, Core};
 use std::sync::{Arc, Mutex};
@@ -225,7 +225,7 @@ fn not_allowed_in(view: &Value) -> Vec<(String, String)> {
 }
 
 #[test]
-fn by_default_ten_items_are_asked_each_time_and_the_rest_allowed() {
+fn by_default_nine_items_are_asked_each_time_and_the_rest_allowed() {
     let s = store();
     let view = s.view();
     let groups: Vec<(&str, &str, usize)> = view["groups"]
@@ -276,7 +276,6 @@ fn by_default_ten_items_are_asked_each_time_and_the_rest_allowed() {
             ("project_update.slug".to_string(), "ask".to_string()),
             ("project_update.main_tree".to_string(), "ask".to_string()),
             ("section_update.folder".to_string(), "ask".to_string()),
-            ("export_create".to_string(), "ask".to_string()),
             ("export_update".to_string(), "ask".to_string()),
             ("export_delete".to_string(), "ask".to_string()),
             ("export.dir".to_string(), "ask".to_string()),
@@ -293,7 +292,6 @@ fn by_default_ten_items_are_asked_each_time_and_the_rest_allowed() {
                 "project_update.slug",
                 "project_update.main_tree",
                 "section_update.folder",
-                "export_create",
                 "export_update",
                 "export_delete",
                 "export.dir",
@@ -343,7 +341,6 @@ fn an_item_or_a_whole_group_is_switched() {
         "project_update.slug",
         "project_update.main_tree",
         "section_update.folder",
-        "export_create",
         "export_update",
         "export_delete",
         "export.dir",
@@ -361,7 +358,7 @@ fn an_item_or_a_whole_group_is_switched() {
     assert_eq!(
         s.kept().as_deref(),
         Some(
-            r#"{"project_update.rules":"allow","project_update.slug":"allow","project_update.main_tree":"allow","section_update.folder":"allow","export_create":"allow","export_update":"allow","export_delete":"allow","export.dir":"allow","export.default":"allow","branch_revert.others":"allow"}"#
+            r#"{"project_update.rules":"allow","project_update.slug":"allow","project_update.main_tree":"allow","section_update.folder":"allow","export_update":"allow","export_delete":"allow","export.dir":"allow","export.default":"allow","branch_revert.others":"allow"}"#
         )
     );
     assert!(
@@ -430,6 +427,7 @@ fn an_item_or_a_whole_group_is_switched() {
     s.set(json!({"item": "project_update.main_tree", "state": "ask"}));
     s.set(json!({"item": "section_update.folder", "state": "ask"}));
     s.set(json!({"group": "export", "state": "ask"}));
+    s.set(json!({"item": "export_create", "state": "allow"}));
     s.set(json!({"item": "export_execute", "state": "allow"}));
     s.set(json!({"item": "branch_revert.others", "state": "ask"}));
     s.set(json!({"group": "card", "state": "allow"}));
@@ -443,7 +441,6 @@ fn an_item_or_a_whole_group_is_switched() {
                 "project_update.slug",
                 "project_update.main_tree",
                 "section_update.folder",
-                "export_create",
                 "export_update",
                 "export_delete",
                 "export.dir",
@@ -675,6 +672,74 @@ fn branches_requests_and_writing_out_are_items_of_their_own() {
 }
 
 #[test]
+fn an_export_is_made_without_asking_and_its_files_read_with_no_folder() {
+    let s = store();
+    // Made with no folder of its own: no one is asked, and nothing is said against it.
+    let made = s
+        .mcp(
+            "export_create",
+            json!({"project": PROJECT, "target": "design", "value": {"entries": [{"from": "Docs", "to": "docs/"}]}}),
+        )
+        .unwrap();
+    assert_eq!(made["created"], "design", "{made}");
+    assert!(made.get("warnings").is_none(), "{made}");
+    // What it would write, and each file's text, without a folder to write into.
+    let listed = s
+        .mcp(
+            "export_read",
+            json!({"project": PROJECT, "target": "design", "targetdir": "[default]"}),
+        )
+        .unwrap();
+    let export = &listed["exports"][0];
+    assert_eq!(export["path"], Value::Null, "{listed}");
+    let first = export["files"][0]["path"].as_str().unwrap().to_string();
+    assert!(first.starts_with("docs/"), "{listed}");
+    let read = s
+        .mcp(
+            "export_read",
+            json!({"project": PROJECT, "target": "design", "targetdir": "[default]", "value": {"files": [first]}}),
+        )
+        .unwrap();
+    assert_eq!(read["files"][0]["path"], first.as_str(), "{read}");
+    assert!(
+        !read["files"][0]["text"].as_str().unwrap().is_empty(),
+        "{read}"
+    );
+    // Writing into a folder, or naming its default one, is asked as before.
+    let folder = place("handoff");
+    std::fs::create_dir_all(&folder).unwrap();
+    let dir = "export.dir（エクスポート先のパス）";
+    assert_eq!(
+        s.mcp(
+            "export_create",
+            json!({"project": PROJECT, "target": "design2", "value": {"entries": [{"from": "Docs", "to": "docs/"}], "path": folder.to_str().unwrap()}}),
+        )
+        .unwrap_err(),
+        unrequested(&[dir], "export_create")
+    );
+    assert_eq!(
+        s.mcp(
+            "export_execute",
+            json!({"project": PROJECT, "target": "design", "targetdir": "[default]"}),
+        )
+        .unwrap_err(),
+        unrequested(
+            &["export.default（既定の先へエクスポートする）"],
+            "export_execute"
+        )
+    );
+    assert_eq!(
+        s.mcp(
+            "export_execute",
+            json!({"project": PROJECT, "target": "design", "targetdir": folder.to_str().unwrap()}),
+        )
+        .unwrap_err(),
+        unrequested(&[dir], "export_execute")
+    );
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[test]
 fn a_batch_is_held_to_it_step_by_step() {
     let s = store();
     s.set(json!({"item": "card_delete", "state": "deny"}));
@@ -873,7 +938,6 @@ fn a_person_is_asked_when_a_call_requests_it() {
             "project_update.main_tree",
             "section_update.folder",
             "card_update",
-            "export_create",
             "export_update",
             "export_delete",
             "export.dir",
@@ -901,7 +965,6 @@ fn a_person_is_asked_when_a_call_requests_it() {
             ("project_update.slug".to_string(), "ask".to_string()),
             ("project_update.main_tree".to_string(), "ask".to_string()),
             ("section_update.folder".to_string(), "ask".to_string()),
-            ("export_create".to_string(), "ask".to_string()),
             ("export_update".to_string(), "ask".to_string()),
             ("export_delete".to_string(), "ask".to_string()),
             ("export.dir".to_string(), "ask".to_string()),

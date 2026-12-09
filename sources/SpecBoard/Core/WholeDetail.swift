@@ -202,7 +202,8 @@ nonisolated struct WholeCard: Decodable {
              discriminator, enumOpen, posX, posY, pinned, sortOrder, fields, values, uses, signedBy,
              verifiedBy, next, body, rows, trigger, steps, cell, diagram,
              size, autoSize, docView, version, sectionId, customFields, customRows, form, itemPlaces, standalone,
-             connections, strayFields, faceRows, tableMarkdown, review, codeReview, face, listFace, container = "in"
+             connections, strayFields, faceRows, tableMarkdown, review, codeReview, face, listFace, unionReads, indexes,
+             container = "in"
     }
 
     private struct Form: Decodable {
@@ -226,10 +227,12 @@ nonisolated struct WholeCard: Decodable {
         // Every card's, card ghost's and node's path in full, as a line's end is written.
         let directory = SchemaDirectory(cards.map(\.card), sections: sections, ghosts: ghosts)
         let flows = Dictionary(grouping: inner, by: \.container)
+        // Every line names its end by id: looked up, not searched for, over a flow's many nodes.
+        let nodes = Dictionary(inner.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         func named(_ id: String) -> String? {
             if let card = directory.schema(id: id) { return directory.full(card) }
             if let ghost = directory.ghost(id: id) { return directory.full(ghost) }
-            if let node = inner.first(where: { $0.id == id }), let flow = directory.schema(id: node.container) {
+            if let node = nodes[id], let flow = directory.schema(id: node.container) {
                 return PathText.member(directory.full(flow), node.name)
             }
             return nil
@@ -298,12 +301,22 @@ nonisolated struct WholeCard: Decodable {
         }
     }
 
-    /// A card's fields, each that its embed line leaves naming the card it reaches.
+    /// A card's fields, each that its embed line leaves naming the card it reaches — every card, for one
+    /// that two lines or more leave, or a line that says for which value of the card's discriminator
+    /// it is (`when`).
     private static func embedding(_ fields: [FieldNode], _ lines: [Connection], above: String = "") -> [FieldNode] {
         fields.map { field in
             var field = field
             let path = above.isEmpty ? PathText.quote(field.name) : PathText.member(above, field.name)
-            field.embeds = lines.first { $0.line == Line.embed && $0.from == path }?.to
+            let embeds = lines.filter { $0.line == Line.embed && $0.from == path }
+            field.embeds = embeds.first?.to
+            let members = embeds.compactMap { line in
+                line.to.map { to in
+                    let when = line.fields["when"]?.objectValue
+                    return FieldMember(id: to, field: when?["field"]?.stringValue, equals: when?["equals"]?.stringValue)
+                }
+            }
+            if members.count > 1 || members.contains(where: { $0.equals != nil }) { field.union = members }
             field.children = embedding(field.children, lines, above: path)
             return field
         }
@@ -433,7 +446,11 @@ nonisolated struct WholeCard: Decodable {
             let face = try? c.decodeIfPresent(JSONValue.self, forKey: .face)
             card.shapeFace = face?.asObject == nil ? nil : face
         }
+        if card.kind == .entity {
+            card.indexes = (try? c.decodeIfPresent([EntityIndex].self, forKey: .indexes)) ?? []
+        }
         card.listFace = try? c.decodeIfPresent(ListFace.self, forKey: .listFace)
+        card.unionReads = (try? c.decodeIfPresent([String: String].self, forKey: .unionReads)) ?? [:]
         self.card = card
         let form = try c.decodeIfPresent(Form.self, forKey: .form)
         self.form = form?.fields ?? [:]

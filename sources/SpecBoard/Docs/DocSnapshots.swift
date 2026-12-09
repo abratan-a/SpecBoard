@@ -24,9 +24,11 @@ final class DocSnapshots: NSObject {
     /// it is (a script that fails before it can say so).
     let patience: TimeInterval
 
-    /// `patience`: the shared one's eight seconds; a test's own may wait less.
-    init(patience: TimeInterval = 8) {
+    /// `patience`: the shared one's eight seconds; a test's own may wait less. `restAfter`: the shared one's
+    /// minute; a test's own may let its drawers go sooner.
+    init(patience: TimeInterval = 8, restAfter: TimeInterval = 60) {
         self.patience = patience
+        self.restAfter = restAfter
         super.init()
     }
 
@@ -89,6 +91,14 @@ final class DocSnapshots: NSObject {
     private var idle: [Drawer] = []
     private var busy = 0
     private var taken = 0
+    /// The web views held now, drawing or not — for the tests.
+    var drawers: Int { idle.count + busy }
+    /// Mermaid's script read ahead of the first page that asks for it.
+    private var readAhead = false
+    /// The drawers let go of once nothing has been asked for a while (`restAfter`): each holds a page's
+    /// process, which a project without documents has no use for.
+    private var rest: Timer?
+    let restAfter: TimeInterval
 
     /// The page a card's Markdown is drawn as: every diagram within the column.
     static func page(_ markdown: String) -> String {
@@ -131,6 +141,10 @@ final class DocSnapshots: NSObject {
         if let found = done[key.same]?[key.scale] {
             used.touch(key)
             return found
+        }
+        if !readAhead {
+            readAhead = true
+            DocResources.preload()
         }
         waiting[key, default: []].append(Waiter(owner: owner.map(ObjectIdentifier.init), card: card, call: ready))
         if pages[key] == nil {
@@ -179,18 +193,8 @@ final class DocSnapshots: NSObject {
         }
     }
 
-    /// The web views that draw the pages made ready ahead, and mermaid's script read: the first
-    /// pictures are not kept waiting for them. Called once the window is up, not as a section is shown.
-    func prewarm() {
-        DocResources.preload()
-        while idle.count + busy < Self.drawers {
-            let drawer = Drawer(patience: patience)
-            drawer.warm()
-            idle.append(drawer)
-        }
-    }
-
     private func next() {
+        defer { rested() }
         while busy < Self.drawers, let key = urgent.first ?? later.first {
             if urgent.first != nil { urgent.removeFirst() } else { later.removeFirst() }
             guard let page = pages[key] else { continue }
@@ -217,6 +221,31 @@ final class DocSnapshots: NSObject {
                 // finds nothing to draw (its callers hold it weakly).
                 guard !calls.isEmpty else { return }
                 DispatchQueue.main.async { calls.forEach { $0.call() } }
+            }
+        }
+    }
+
+    /// The idle drawers let go of now rather than after `restAfter` (one still drawing rests as before). The
+    /// tests share `shared`, and a drawer kept for the next test's pictures holds its page's process through
+    /// tests that have nothing to do with documents.
+    func letGo() {
+        rest?.invalidate()
+        rest = nil
+        idle.forEach { $0.close() }
+        idle.removeAll()
+    }
+
+    /// Nothing being drawn or waiting: the drawers let go of after `restAfter`, unless something is asked
+    /// for before then.
+    private func rested() {
+        rest?.invalidate()
+        rest = nil
+        guard busy == 0, urgent.isEmpty, later.isEmpty, !idle.isEmpty else { return }
+        rest = Timer.scheduledTimer(withTimeInterval: restAfter, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.busy == 0 else { return }
+                self.idle.forEach { $0.close() }
+                self.idle.removeAll()
             }
         }
     }
@@ -268,13 +297,13 @@ final class DocSnapshots: NSObject {
             self.patience = patience
             let config = WKWebViewConfiguration()
             config.setURLSchemeHandler(DocResources.shared, forURLScheme: MarkdownPage.scheme)
-            config.websiteDataStore = .nonPersistent()
+            config.websiteDataStore = DocResources.store
             view = WKWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 100), configuration: config)
             window = NSWindow(contentRect: CGRect(x: -20000, y: -20000, width: 300, height: 100),
                               styleMask: .borderless, backing: .buffered, defer: false)
             super.init()
-            // A handler is held strongly by the controller; the drawers live as long as
-            // the app, so the loop is never in the way.
+            // A handler is held strongly by the controller: the loop is broken when the drawer is let go of
+            // (`close`).
             config.userContentController.add(self, name: "size")
             config.userContentController.add(self, name: "ready")
             view.navigationDelegate = self
@@ -285,14 +314,16 @@ final class DocSnapshots: NSObject {
             window.contentView = view
         }
 
-        /// Where the page of load `load` is: what tells its words from an earlier page's.
-        private static func address(_ load: Int) -> URL? {
-            URL(string: "\(MarkdownPage.scheme)://page/\(load)")
-        }
-
-        /// A blank page loaded, so that the process that draws pages is up before the first is asked.
-        func warm() {
-            view.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
+        /// Let go of: its page's process ends, and the drawer with it.
+        func close() {
+            timer?.invalidate()
+            timer = nil
+            finish = nil
+            view.stopLoading()
+            view.navigationDelegate = nil
+            view.configuration.userContentController.removeAllScriptMessageHandlers()
+            window.contentView = nil
+            window.close()
         }
 
         func draw(_ key: Key, fills: Bool, page: () -> String, then: @escaping (Picture?) -> Void) {
@@ -317,12 +348,12 @@ final class DocSnapshots: NSObject {
             timer?.invalidate()
             timer = nil
             load += 1
-            navigation = view.loadHTMLString(page(), baseURL: Self.address(load))
+            navigation = view.loadHTMLString(page(), baseURL: MarkdownPage.address(load))
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             // Said by a page loaded before this one: nothing of this page's.
-            guard message.frameInfo.isMainFrame, message.frameInfo.request.url == Self.address(load) else { return }
+            guard message.frameInfo.isMainFrame, message.frameInfo.request.url == MarkdownPage.address(load) else { return }
             if message.name == "ready" {
                 holds = loading
                 snap()

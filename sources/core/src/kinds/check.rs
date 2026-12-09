@@ -185,6 +185,10 @@ pub fn check_card(kinds: &Kinds, doc: &Value) -> Vec<Problem> {
     {
         problems.push(Problem::new(&page.field, why));
     }
+    // What an entity's or a value's fields hold their values to, and an entity's indexes, as written.
+    if matches!(kind.name.as_str(), "entity" | "value") {
+        super::held::held_problems(doc, &mut problems);
+    }
     problems
 }
 

@@ -1,5 +1,5 @@
 {
-  "version": 28,
+  "version": 30,
   "kinds": [
     {
       "kind": "base",
@@ -56,6 +56,13 @@
             { "name": "required", "fieldtype": "checkbox", "label": "必須", "description": "キーが必ずあること" },
             { "name": "nullable", "fieldtype": "checkbox", "label": "null 可", "description": "null が正当な値であること（required とは独立）" },
             { "name": "const", "fieldtype": "json", "label": "固定値" },
+            { "name": "default", "fieldtype": "json", "label": "既定値", "description": "値が書かれていないときの値（JSON）。フィールドが受ける値だけで、const とは一緒に書けない" },
+            { "name": "minimum", "fieldtype": "json", "label": "最小", "description": "値の下限（含む）。int・float・decimal のフィールドだけ。配列なら要素ごと" },
+            { "name": "maximum", "fieldtype": "json", "label": "最大", "description": "値の上限（含む）。int・float・decimal のフィールドだけ。配列なら要素ごと" },
+            { "name": "minLength", "fieldtype": "json", "label": "最短の字数", "description": "字数の下限（コードポイントの数）。string・text・url・email のフィールドだけ。配列なら要素ごと" },
+            { "name": "maxLength", "fieldtype": "json", "label": "最長の字数", "description": "字数の上限（コードポイントの数）。string・text・url・email のフィールドだけ。配列なら要素ごと" },
+            { "name": "minItems", "fieldtype": "json", "label": "最少の個数", "description": "配列の個数の下限。配列のフィールドだけ" },
+            { "name": "maxItems", "fieldtype": "json", "label": "最多の個数", "description": "配列の個数の上限。配列のフィールドだけ" },
             { "name": "unique", "fieldtype": "checkbox", "label": "一意" },
             { "name": "primaryKey", "fieldtype": "checkbox", "label": "主キー" },
             { "name": "rules", "fieldtype": "json", "many": true, "max_count": 64, "label": "検証ルール" },
@@ -82,7 +89,10 @@
         "purpose": "単位で保存・送信されるレコード（ID を持つ）",
         "use_when": "データベースの行・API で送るドキュメントなど、それ自体で扱われる形を書くとき",
         "not_for": "何かの中に入るだけの形（value）"
-      }
+      },
+      "fields": [
+        { "name": "indexes", "fieldtype": "json", "many": true, "max_count": 64, "label": "インデックス", "description": "[{fields, unique}]。fields はフィールドの名前（1 つ以上、並びのとおり。入れ子は a.b）、unique は一意のインデックス。フィールド 1 つの一意はフィールドの unique で書く" }
+      ]
     },
     {
       "kind": "value",
@@ -645,12 +655,22 @@
   "lines": [
     {
       "line": "embed", "label": "内包", "description": "フィールドの型が相手の形になる",
-      "context": { "purpose": "フィールドの型が相手の形になる。フィールドの型が相手になる（相手の形をそのまま持つ）。線を外すとフィールドの型は string に戻る", "use_when": "住所や金額のように、相手の形をフィールドにそのまま持つとき", "not_for": "相手を ID で指すだけのとき（points）" },
+      "context": { "purpose": "フィールドの型が相手の形になる。フィールドの型が相手になる（相手の形をそのまま持つ）。1 つのフィールドから 2 本以上引くと、値は相手の形のどれか（形どうしの和。相手は entity と value）。線を全部外すとフィールドの型は string に戻る", "use_when": "住所や金額のように、相手の形をフィールドにそのまま持つとき。値がいくつかの形のどれかのとき（支払いがカードか振込か）", "not_for": "相手を ID で指すだけのとき（points）" },
       "base": "embed",
       "look": { "color": "amber", "dash": "solid", "begin": "filled-diamond", "end": "arrow" },
       "from": [{ "kinds": ["entity", "value"], "at": "row" }],
       "to": { "kinds": ["entity", "value", "enum"], "at": ["card"] },
-      "max": 1
+      "max": null,
+      "fields": [
+        {
+          "name": "when", "label": "この形になる条件", "fieldtype": "group",
+          "description": "カードの判別子の値がこれのとき、フィールドはこの線の相手の形。書くなら、同じフィールドの線の全部に書く",
+          "fields": [
+            { "name": "field", "fieldtype": "text", "required": true, "label": "判別子のフィールド" },
+            { "name": "equals", "fieldtype": "text", "required": true, "label": "選ばれる値" }
+          ]
+        }
+      ]
     },
     {
       "line": "points", "label": "ID で指す", "description": "フィールドの値が相手の ID を指す",
@@ -709,7 +729,7 @@
     },
     {
       "line": "rules", "label": "ルール", "description": "flow が従うルールを書いたドキュメント",
-      "context": { "purpose": "flow が従うルールを書いたドキュメント。flow のルールを書いた note・freedoc・structdoc か、structdoc の項目", "use_when": "flow のルールを書いたドキュメントや項目をつなぐとき" },
+      "context": { "purpose": "flow が従うルールを書いたドキュメント。flow のルールを書いた note・freedoc・structdoc か、structdoc の項目。ルールは 1 か所に書き、判断の条件はルールを言い直さずにその行を [[パス]] で指す", "use_when": "flow のルールを書いたドキュメントや項目をつなぐとき" },
       "base": "link",
       "look": { "color": "violet", "dash": "dotted", "begin": "none", "end": "arrow" },
       "from": [{ "kinds": ["flow"], "at": "card" }],
@@ -774,7 +794,7 @@
       "siblings": true,
       "max": null,
       "fields": [
-        { "name": "when", "label": "条件", "fieldtype": "text", "required": true, "paths": true, "description": "文字で書き、評価しない。[[パス]] と列挙の値で書ける" }
+        { "name": "when", "label": "条件", "fieldtype": "text", "required": true, "paths": true, "description": "文字で書き、評価しない。[[パス]] と列挙の値で書ける。ルールの線のある flow では、ルールの行を [[パス]] で指す" }
       ],
       "owner": ["flow"],
       "export": { "as": "none" }

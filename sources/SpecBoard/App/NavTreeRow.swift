@@ -144,6 +144,8 @@ extension NavPanelTree {
         var help: String?
         /// A card's section, for whether it is hidden on the map on screen.
         var home: String?
+        /// Where the first word of `text:` is in it, under its name (`Excerpt`).
+        var excerpt: Excerpt? = nil
     }
 
     /// What a pause over a row says: what it is called (its label) and what its mark means.
@@ -174,6 +176,8 @@ extension NavPanelTree {
         var shownGone: BranchMarks.Gone
         var exportMarks: [String: ExportMark]
         var outlines: [String: FileOutline]
+        /// Where `text:`'s first word is in each card and node found, by its id.
+        var excerpts: [String: Excerpt] = [:]
     }
 
     /// A row's face (`RowFace`). `nodes`: the flows' nodes by id.
@@ -263,7 +267,11 @@ extension NavPanelTree {
         case .symbol(let file, let path):
             label = inputs.outlines[file]?.symbol(path).map { .symbol($0) } ?? .nothing
         }
-        return RowFace(label: label, opens: opens, mark: mark, help: help, home: home)
+        let excerpt: Excerpt? = switch node {
+        case .card(let id), .node(let id): inputs.excerpts[id]
+        default: nil
+        }
+        return RowFace(label: label, opens: opens, mark: mark, help: help, home: home, excerpt: excerpt)
     }
 }
 
@@ -280,6 +288,8 @@ final class NavTreeMemo {
         var diffMarks: BranchMarks?
         var gone: BranchMarks.Gone
         var outlines: [String: FileOutline]
+        /// What the core found of `text:`'s words.
+        var texts: NavPanelTree.TextHits?
     }
 
     private var stamp: Int?
@@ -318,7 +328,8 @@ final class NavTreeMemo {
         var filter = filter
         filter.marks = inputs.root.branch ? shown : nil
         let now = Shape(source: source, expanded: expanded, query: filter.query,
-                        diffMarks: filter.asked.diff == nil ? nil : filter.marks, gone: shown.gone, outlines: inputs.outlines)
+                        diffMarks: filter.asked.diff == nil ? nil : filter.marks, gone: shown.gone, outlines: inputs.outlines,
+                        texts: filter.asked.texts.isEmpty ? nil : filter.texts)
         if now != shape {
             shape = now
             rows = NavPanelTree.rows(detail, expanded: expanded, filter: filter, gone: shown.gone, outlines: inputs.outlines)
@@ -389,6 +400,8 @@ struct NavTreeRow: View, Equatable {
     /// A copy of the row pinned over the tree (`NavSticky`): a press brings its row into view, and it is neither
     /// dragged nor dropped on — the row in the tree is.
     var pinned = false
+    /// How tall its first line is: under an excerpt, the branch to the row meets that line.
+    @State private var firstLine: CGFloat = 0
 
     static func == (a: NavTreeRow, b: NavTreeRow) -> Bool {
         a.row == b.row && a.guides == b.guides && a.face == b.face && a.open == b.open && a.lit == b.lit
@@ -402,9 +415,13 @@ struct NavTreeRow: View, Equatable {
         let pinned = pinned
         let node = row.node
         let hands = hands
-        HStack(spacing: 0) {
-            chevron
-            label
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                chevron
+                label
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { firstLine = $0 }
+            if let excerpt = face.excerpt, !pinned { excerptLine(excerpt) }
         }
         // What the row is called and what its mark means, a pause over it away.
         .help(ifAny: face.help)
@@ -412,7 +429,8 @@ struct NavTreeRow: View, Equatable {
         .padding(.horizontal, 3)
         // From the parent's chevron down to this row: which rows belong to which.
         .background(alignment: .leading) {
-            NavGuideLines(guides: guides, indent: NavPanelTreeView.indent, reach: face.opens ? 8 : 18)
+            NavGuideLines(guides: guides, indent: NavPanelTreeView.indent, reach: face.opens ? 8 : 18,
+                          elbow: face.excerpt != nil && !pinned ? 2 + firstLine / 2 : nil)
         }
         .overlay { dropMarkView }
         .modifier(NavRowSlot(key: key, current: lit, pressed: nil, dropping: drop != nil, gap: NavPanelTreeView.rowGap))
@@ -437,6 +455,19 @@ struct NavTreeRow: View, Equatable {
             decide: { dragged, spot in hands.tree?.decide(dragged, on: node, at: spot) },
             mark: { spot in hands.tree?.markDrop(key, spot) },
             perform: { dragged, drop, providers in hands.tree?.dropped(dragged, drop, providers) })))
+    }
+
+    /// Where `text:`'s first word is in the card, on one line under its name: the word in the accent colour.
+    private func excerptLine(_ excerpt: NavPanelTree.Excerpt) -> some View {
+        var hit = AttributedString(String(excerpt.text[excerpt.hit]))
+        hit.foregroundColor = .accentColor
+        let line = AttributedString(String(excerpt.text[..<excerpt.hit.lowerBound])) + hit
+            + AttributedString(String(excerpt.text[excerpt.hit.upperBound...]))
+        return Text(line)
+            .font(.app(10.5)).foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.tail)
+            .padding(.leading, CGFloat(row.depth) * NavPanelTreeView.indent + 20)
+            .padding(.bottom, 1)
     }
 
     /// The indent, the chevron and the gap after it. Where there is a chevron all of
@@ -799,11 +830,15 @@ struct NavGuideLines: View {
     /// How far past its own level's line the branch to the row reaches: to the
     /// chevron, or on to the name where there is none.
     let reach: CGFloat
+    /// Where the branch meets the row, from its top, when not at its middle: the middle of its first line,
+    /// with a line under it.
+    var elbow: CGFloat?
 
     var body: some View {
         GeometryReader { geo in
             Path { path in
-                let top: CGFloat = -1, bottom = geo.size.height + 1, middle = (geo.size.height / 2).rounded() + 0.5
+                let top: CGFloat = -1, bottom = geo.size.height + 1
+                let middle = (elbow ?? geo.size.height / 2).rounded() + 0.5
                 for (level, guide) in guides.enumerated() {
                     // Under the chevron of a row at this depth: past the padding (3),
                     // the indent, the spacing (4) and half the chevron (6).

@@ -800,6 +800,16 @@ fn own_kind_problems(project: &crate::export::Project) -> (Vec<Row>, Vec<Row>) {
     };
     for card in project.detail.schemas.iter() {
         let at = project.full(card);
+        // A shape: the defaults its fields do not take now (made so by another card's change).
+        if card.kind == "entity" || card.kind == "value" {
+            for (place, problem) in super::held::default_problems(project, card) {
+                misfit.push(row(place, problem));
+            }
+            // Its discriminator against what it is told by: its fields' `variants`, its lines' `when`.
+            for (place, problem) in super::unions::discriminator_problems(project, card) {
+                misfit.push(row(place, problem));
+            }
+        }
         // A data card: its shape gone, values its fields do not take, required fields with no
         // value; and the values whose fields its shape has lost.
         if card.kind == crate::kinds::INSTANCE {
@@ -943,7 +953,7 @@ fn gone_paths(
                 drop_field(&mut f.children, rest);
             }
         }
-        drop_field(&mut std::rc::Rc::make_mut(held).fields, &names);
+        drop_field(&mut std::sync::Arc::make_mut(held).fields, &names);
     }
     let after = crate::export::Project::indexed(
         &without,

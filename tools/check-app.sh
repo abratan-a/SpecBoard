@@ -83,9 +83,15 @@ agent_team=$(team "$agent")
 app_team=$(team "$app")
 [[ $agent_team == "$app_team" ]] || fail "the agent is not signed like the app"
 
-# The Linux agent (tools/build-agent.sh): a statically linked x86_64 ELF, no build paths
-linux="$app/Contents/Resources/specboard-agent-linux-x86_64"
-[[ -f $linux ]] || fail "the Linux agent is missing"
+# The Linux agent (tools/build-agent.sh): gzipped, a statically linked x86_64 ELF, no build paths, and its
+# digest beside it
+packed="$app/Contents/Resources/specboard-agent-linux-x86_64.gz"
+[[ -f $packed ]] || fail "the Linux agent is missing"
+linux=$(mktemp "${TMPDIR:-/tmp}/linux-agent.XXXXXX")
+trap 'rm -f "$linux"' EXIT
+gzip -dc "$packed" > "$linux" || fail "the Linux agent does not unpack"
+[[ $(cat "$app/Contents/Resources/specboard-agent-linux-x86_64.sha256") == "$(shasum -a 256 "$linux" | cut -d' ' -f1)" ]] \
+  || fail "the Linux agent's digest is not the one beside it"
 kind=$(file -b "$linux") || fail "file cannot read the Linux agent"
 [[ $kind == "ELF 64-bit LSB executable, x86-64"*"statically linked"* ]] \
   || fail "the Linux agent is not a static x86_64 executable: ${kind}"

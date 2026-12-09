@@ -96,7 +96,7 @@ fn problems(project: &Project, fields: &[Field], face: &Value) -> Vec<(String, S
     };
     if let Some(raw) = face.get("list")
         && let Some(f) = field("list", raw, &mut out)
-        && !(f.is_array && shaped(project, f).is_some())
+        && !(f.is_array && !f.is_union() && shaped(project, f).is_some())
     {
         out.push((
             "list".into(),
@@ -219,7 +219,7 @@ fn role_said(at: &str, role: &Value, out: &mut Vec<(String, String)>) {
     }
 }
 
-/// The entity or value a field embeds, when it does.
+/// The entity or value a field embeds, when it does: a union's first member.
 fn shaped<'a>(project: &Project<'a>, field: &Field) -> Option<&'a Card> {
     field
         .ref_schema_id
@@ -398,7 +398,7 @@ fn listed<'a>(project: &Project<'a>, card: &Card) -> Option<(&'a Card, &'a Field
     let shape = instances::shape(project, card)?;
     let name = shape.face.as_ref()?.get("list")?.as_str()?;
     let field = shape.fields.iter().find(|f| f.name == name)?;
-    if !field.is_array {
+    if !field.is_array || field.is_union() {
         return None;
     }
     let element = shaped(project, field)?;
@@ -524,6 +524,13 @@ fn fold_lines(project: &Project, shape: &Card, item: &Value, depth: usize, out: 
             continue;
         }
         for (i, element) in items.into_iter().enumerate() {
+            // A union's element by the member it is read by.
+            let inner = if field.is_union() {
+                instances::member_for(project, field, element, item.as_object())
+                    .filter(|c| c.kind == "entity" || c.kind == "value")
+            } else {
+                inner
+            };
             match inner {
                 Some(inner) if depth + 1 < FOLD_DEPTH && element.is_object() => {
                     let inner_face = inner.face.as_ref().and_then(Value::as_object);

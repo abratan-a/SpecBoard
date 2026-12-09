@@ -761,7 +761,7 @@ fn the_marks_go_with_the_project_file_and_a_file_of_before_has_none() {
     let peer = first_of(&core, "peerMismatches");
     accept(&core, json!([peer, broken]), "見本のまま");
     let written = file(&core);
-    assert_eq!(written["version"], 35);
+    assert_eq!(written["version"], 37);
     let marks = written["inspectionMarks"].as_array().unwrap();
     // In the order of their ids.
     let mut order = vec![broken.clone(), peer.clone()];

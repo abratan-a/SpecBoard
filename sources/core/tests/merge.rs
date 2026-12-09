@@ -15,6 +15,16 @@ fn read(core: &Core, branch: &str, path: &str) -> Value {
     ok(core, "card_read", json!({"branch": branch, "target": path}))
 }
 
+/// Where a card sits on its section's diagram.
+fn top_left(core: &Core, branch: &str, path: &str) -> Value {
+    ok(
+        core,
+        "card_read",
+        json!({"branch": branch, "target": path, "value": {"include": ["at"]}}),
+    )["topLeft"]
+        .clone()
+}
+
 fn with_branch(name: &str) -> Core {
     let core = Core::open(script_store()).unwrap();
     ok(&core, "branch_create", json!({"target": name}));
@@ -742,11 +752,14 @@ fn a_card_the_target_places_nowhere_goes_where_the_source_put_it() {
     );
     ok(&core, "branch_merge", json!({"target": "work"}));
     assert_eq!(
-        read(&core, "main", "Schemas:Voucher")["topLeft"],
+        top_left(&core, "main", "Schemas:Voucher"),
         json!({"x": 400, "y": 20})
     );
+    assert_eq!(
+        top_left(&core, "main", "Schemas/Ordering:Order"),
+        json!({"x": 300, "y": 4})
+    );
     let order = read(&core, "main", "Schemas/Ordering:Order");
-    assert_eq!(order["topLeft"], json!({"x": 300, "y": 4}));
     assert_eq!(order["description"], "branch で直す");
 }
 
@@ -1057,7 +1070,7 @@ fn arranged(core: &Core, branch: &str) -> Value {
     let save = ok(
         core,
         "card_read",
-        json!({"branch": branch, "target": "Charts/Shop:Checkout.save"}),
+        json!({"branch": branch, "target": "Charts/Shop:Checkout.save", "value": {"include": ["at"]}}),
     )["topLeft"]
         .clone();
     let map = ok(
@@ -1181,7 +1194,7 @@ fn the_boxes_a_branch_moved_go_into_main_only_when_asked() {
         json!({"target": "Schemas:Customer", "value": {"topLeft": {"x": 700, "y": 90}}}),
     );
     assert_eq!(
-        read(&core, "work", "Schemas:Customer")["topLeft"],
+        top_left(&core, "work", "Schemas:Customer"),
         json!({"x": 700, "y": 90})
     );
 }
@@ -1251,11 +1264,11 @@ fn the_boxes_go_over_what_the_target_put_and_with_the_cards_it_brings() {
         "work を merge（足す 1・直す 0・消す 0・位置 1）"
     );
     assert_eq!(
-        read(&core, "main", "Schemas:Customer")["topLeft"],
+        top_left(&core, "main", "Schemas:Customer"),
         json!({"x": 500, "y": 60})
     );
     assert_eq!(
-        read(&core, "main", "Schemas:Voucher")["topLeft"],
+        top_left(&core, "main", "Schemas:Voucher"),
         json!({"x": 520, "y": 120})
     );
 }
@@ -1290,7 +1303,7 @@ fn branch_id(core: &Core, name: &str) -> String {
 #[test]
 fn between_branches_the_boxes_go_too_and_mains_box_taken_lets_the_targets_go() {
     let core = arranged_project();
-    let main_at = read(&core, "main", "Schemas:Customer")["topLeft"].clone();
+    let main_at = top_left(&core, "main", "Schemas:Customer").clone();
     ok(&core, "branch_create", json!({"target": "other"}));
     ok(
         &core,
@@ -1322,7 +1335,7 @@ fn between_branches_the_boxes_go_too_and_mains_box_taken_lets_the_targets_go() {
             "item": customer["id"], "x": customer["posX"].as_f64().unwrap() as i64,
             "y": customer["posY"].as_f64().unwrap() as i64, "pinned": customer["pinned"]}]}),
     );
-    assert_eq!(read(&core, "work", "Schemas:Customer")["topLeft"], main_at);
+    assert_eq!(top_left(&core, "work", "Schemas:Customer"), main_at);
     let preview = ok(
         &core,
         "branch_read",
@@ -1336,23 +1349,23 @@ fn between_branches_the_boxes_go_too_and_mains_box_taken_lets_the_targets_go() {
     );
     assert_eq!(done["places"], 2, "{done}");
     assert_eq!(
-        read(&core, "other", "Schemas/Ordering:Order")["topLeft"],
+        top_left(&core, "other", "Schemas/Ordering:Order"),
         json!({"x": 640, "y": 120})
     );
     // other holds main's again: main moves it, and other follows.
-    assert_eq!(read(&core, "other", "Schemas:Customer")["topLeft"], main_at);
+    assert_eq!(top_left(&core, "other", "Schemas:Customer"), main_at);
     ok(
         &core,
         "card_update",
         json!({"target": "Schemas:Customer", "value": {"topLeft": {"x": 700, "y": 90}}}),
     );
     assert_eq!(
-        read(&core, "other", "Schemas:Customer")["topLeft"],
+        top_left(&core, "other", "Schemas:Customer"),
         json!({"x": 700, "y": 90})
     );
     // The source keeps its own between branches.
     assert_eq!(
-        read(&core, "work", "Schemas/Ordering:Order")["topLeft"],
+        top_left(&core, "work", "Schemas/Ordering:Order"),
         json!({"x": 640, "y": 120})
     );
 }
@@ -1423,7 +1436,7 @@ fn the_window_merges_the_boxes_into_a_locked_main() {
     );
     assert_eq!(done["places"], 1, "{done}");
     assert_eq!(
-        read(&core, "main", "Schemas:Customer")["topLeft"],
+        top_left(&core, "main", "Schemas:Customer"),
         json!({"x": 500, "y": 60})
     );
 }
@@ -1586,4 +1599,106 @@ fn rows_versions_and_scenarios_renamed_in_a_branch_merge_as_the_same_rows() {
     assert_eq!(log["body"], "版の本文", "{log}");
     let rev = ok(&core, "card_read", json!({"target": "Docs:Rev.cascades"}));
     assert_eq!(rev["steps"][1]["when"], "消す", "{rev}");
+}
+
+/// main with the values `Schemas:AddrV1` and `Schemas:AddrV2` and the field
+/// `Schemas/Ordering:Order.address`, embedding `AddrV1` when `embedded`; then the branch `work`.
+fn addresses(embedded: bool) -> Core {
+    let core = Core::open(script_store()).unwrap();
+    for name in ["AddrV1", "AddrV2"] {
+        ok(
+            &core,
+            "card_create",
+            json!({"target": format!("Schemas:{name}"), "value": {"kind": "value", "fields": [
+                {"name": "zip", "type": "string"}]}}),
+        );
+    }
+    ok(
+        &core,
+        "card_create",
+        json!({"target": "Schemas/Ordering:Order.address", "value": {"type": "string"}}),
+    );
+    if embedded {
+        embed(&core, "main", "Schemas:AddrV1");
+    }
+    ok(&core, "branch_create", json!({"target": "work"}));
+    core
+}
+
+fn embed(core: &Core, branch: &str, to: &str) {
+    ok(
+        core,
+        "card_update",
+        json!({"branch": branch, "target": "Schemas/Ordering:Order", "value": {"connections": {"add": [
+            {"line": "embed", "from": "address", "to": to}]}}}),
+    );
+}
+
+/// The shapes `address` embeds in a tree, in their lines' order.
+fn embedded(core: &Core, branch: &str) -> Vec<String> {
+    read(core, branch, "Schemas/Ordering:Order")["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| l["line"] == "embed" && l["from"] == "address")
+        .map(|l| l["to"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn embed_lines_both_sides_changed_from_one_field_are_one_conflict_of_that_field() {
+    let core = addresses(false);
+    embed(&core, "main", "Schemas:AddrV1");
+    embed(&core, "work", "Schemas:AddrV2");
+    let preview = ok(
+        &core,
+        "branch_read",
+        json!({"target": "work", "value": {"against": "main"}}),
+    );
+    assert_eq!(
+        conflicts(&preview),
+        [conflict(
+            "Schemas/Ordering:Order",
+            "connections.embed.address"
+        )],
+        "{preview}"
+    );
+    let said = refused(&core, "branch_merge", json!({"target": "work"}));
+    assert!(said.contains("衝突が 1 あるので merge しません"), "{said}");
+    assert_eq!(embedded(&core, "main"), ["Schemas:AddrV1"]);
+    let side = |key: &str| preview["conflicts"][0][key].to_string();
+    assert!(side("source").contains("AddrV2"), "{preview}");
+    assert!(side("into").contains("AddrV1"), "{preview}");
+    ok(
+        &core,
+        "branch_merge",
+        json!({"target": "work", "value": {"take": {"Schemas/Ordering:Order": {"connections.embed.address": "source"}}}}),
+    );
+    assert_eq!(embedded(&core, "main"), ["Schemas:AddrV2"]);
+}
+
+#[test]
+fn an_embed_line_one_side_changed_goes_in_as_that_side_has_it() {
+    let core = addresses(true);
+    embed(&core, "work", "Schemas:AddrV2");
+    ok(
+        &core,
+        "card_update",
+        json!({"target": "Schemas/Ordering:Order", "value": {"description": "main の説明"}}),
+    );
+    let preview = ok(
+        &core,
+        "branch_read",
+        json!({"target": "work", "value": {"against": "main"}}),
+    );
+    assert!(conflicts(&preview).is_empty(), "{preview}");
+    ok(&core, "branch_merge", json!({"target": "work"}));
+    assert_eq!(
+        embedded(&core, "main"),
+        ["Schemas:AddrV1", "Schemas:AddrV2"]
+    );
+    assert_eq!(
+        read(&core, "main", "Schemas/Ordering:Order")["description"],
+        "main の説明"
+    );
 }

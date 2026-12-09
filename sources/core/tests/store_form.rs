@@ -675,7 +675,6 @@ fn a_store_made_before_is_brought_up_once() {
             "project_update.slug",
             "project_update.main_tree",
             "section_update.folder",
-            "export_create",
             "export_update",
             "export_delete",
             "export.dir",

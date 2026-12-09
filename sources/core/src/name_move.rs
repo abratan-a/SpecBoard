@@ -26,7 +26,9 @@ fn sql(e: rusqlite::Error) -> String {
 /// Every project of the store moved.
 pub fn move_all(conn: &Connection) -> Result<(), String> {
     let projects: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM projects").map_err(sql)?;
+        let mut stmt = conn
+            .prepare_cached("SELECT id FROM projects")
+            .map_err(sql)?;
         stmt.query_map([], |r| r.get(0))
             .map_err(sql)?
             .collect::<Result<_, _>>()

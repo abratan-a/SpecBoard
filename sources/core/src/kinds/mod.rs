@@ -14,11 +14,13 @@ mod check;
 mod connections;
 mod convert;
 mod defs;
+mod held;
 pub(crate) mod overlay;
 mod svg;
 
 pub use check::{
-    Problem, check_card, drop_strays, identifier, path_name, rule_problems, rules_held, strays,
+    KNOWN_RULES, Problem, check_card, drop_strays, identifier, path_name, rule_problems,
+    rules_held, strays,
 };
 pub use connections::{
     check_connections, connections_from_wire, connections_of, connections_to_wire, discriminated,
@@ -31,6 +33,7 @@ pub use defs::{
     builtin_defs, builtin_written, icon_over, is_record, project_tree_shape, read_icon,
     reserved_name,
 };
+pub use held::{HELD_KEYS, HELD_PAIRS, number_order};
 
 use serde_json::{Map, Value};
 use std::collections::HashSet;

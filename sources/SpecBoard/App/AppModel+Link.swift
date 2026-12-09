@@ -28,6 +28,13 @@ nonisolated struct AppLink: Equatable {
 }
 
 extension AppModel {
+    /// The project a link names: by its id, its name, its slug, then its name in any case.
+    func project(named named: String) -> ProjectSummary? {
+        projects.first(where: { $0.id == named }) ?? projects.first(where: { $0.name == named })
+            ?? projects.first(where: { $0.slug == named })
+            ?? projects.first(where: { $0.name.lowercased() == named.lowercased() })
+    }
+
     /// A link opened (`AppLink`): the project, off the project list, in the tree it names, and there the
     /// card in its editor or the section's diagram — shown, nothing written, as a link may come from
     /// anywhere. A link that came while the app was starting is opened once it has. False, with why
@@ -39,13 +46,11 @@ extension AppModel {
             return false
         }
         guard case .ready = phase else {
-            pendingLink = url
+            shared.hold(url)
             return true
         }
         let named = link.project
-        guard let project = projects.first(where: { $0.id == named }) ?? projects.first(where: { $0.name == named })
-                ?? projects.first(where: { $0.slug == named })
-                ?? projects.first(where: { $0.name.lowercased() == named.lowercased() }) else {
+        guard let project = project(named: named) else {
             tell(error: { L10n.text(.Lines.linkNoProject(named), in: $0) })
             return false
         }

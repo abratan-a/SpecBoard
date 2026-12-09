@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -619,5 +620,15 @@ extension AppModel {
         guard let detail else { return nil }
         return LineSource(card: field.schema.id, path: detail.directory.full(field.schema),
                           from: PathText.joinNames(field.path))
+    }
+}
+
+extension AppModel {
+    /// The keys given to the diagram on screen — the card map shown, else the section's map — where it is in a
+    /// window and does not have them.
+    func giveKeysToDiagram() {
+        guard let canvas = (mapCanvas ?? relationCanvas)?.view, let window = canvas.window,
+              !canvas.isHiddenOrHasHiddenAncestor, window.firstResponder !== canvas else { return }
+        window.makeFirstResponder(canvas)
     }
 }

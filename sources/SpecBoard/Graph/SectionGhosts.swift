@@ -82,14 +82,15 @@ enum SectionGhosts {
             return id
         }
 
-        func insert(_ nodes: inout [FieldNode], _ chain: ArraySlice<(id: String, name: String, type: FieldType, ref: String?)>) {
+        func insert(_ nodes: inout [FieldNode], _ chain: ArraySlice<(id: String, name: String, type: FieldType, ref: FieldNode?)>) {
             guard let first = chain.first else { return }
             if let index = nodes.firstIndex(where: { $0.id == first.id }) {
                 insert(&nodes[index].children, chain.dropFirst())
             } else {
                 var made = node(first.id, first.name, first.type, order: nodes.count)
-                // A reference keeps what it refers to, or it reads as pointing nowhere.
-                made.embeds = first.ref
+                // A reference keeps what it refers to — a union every member — or it reads as pointing nowhere.
+                made.embeds = first.ref?.embeds
+                made.union = first.ref?.union
                 insert(&made.children, chain.dropFirst())
                 nodes.append(made)
             }
@@ -98,7 +99,7 @@ enum SectionGhosts {
         /// The row for `path` inside `schema`, made on its section ghost if new;
         /// the row's path on that card.
         func row(_ schema: SchemaNode, _ path: [String], on cardId: String) -> String {
-            var chain: [(id: String, name: String, type: FieldType, ref: String?)] = [
+            var chain: [(id: String, name: String, type: FieldType, ref: FieldNode?)] = [
                 ("§f|\(schema.id)|", schema.name, FieldType(rawValue: schema.kind.rawValue), nil),
             ]
             var list = schema.fields
@@ -107,7 +108,7 @@ enum SectionGhosts {
                 let last = index == path.count - 1
                 chain.append(("§f|\(schema.id)|\(real?.id ?? PathText.joinNames(path[...index]))",
                               step, last ? (real?.type ?? FieldType(rawValue: "string")) : .object,
-                              last ? real?.embeds : nil))
+                              last ? real : nil))
                 list = real?.children ?? []
             }
             insert(&trees[cardId, default: []], chain[...])
@@ -120,7 +121,7 @@ enum SectionGhosts {
         func land(_ target: SchemaNode, _ landing: String, on cardId: String) -> String {
             if WorkDirIds.isFile(target.id), !landing.isEmpty, !landing.hasPrefix("#") {
                 let name = SymbolPath.said(file: target.name, landing)
-                let chain: [(id: String, name: String, type: FieldType, ref: String?)] = [
+                let chain: [(id: String, name: String, type: FieldType, ref: FieldNode?)] = [
                     ("§f|\(target.id)|\(landing)", name, FieldType(rawValue: "symbol"), nil),
                 ]
                 insert(&trees[cardId, default: []], chain[...])

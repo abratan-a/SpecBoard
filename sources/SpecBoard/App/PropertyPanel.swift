@@ -16,7 +16,18 @@ struct PropertyPanel: View {
         VStack(spacing: 0) {
             header
             Divider()
-            ScrollView { middle }
+            ScrollViewReader { reader in
+                ScrollView { middle }
+                    // The row the band's arrows went to, brought into sight (a group of values can be far down).
+                    // A turn later: a group that shows only while compared comes in the same update as the
+                    // lit row, and is not laid out yet when the row changes.
+                    .onChange(of: litPanelRow, initial: true) { _, row in
+                        guard let row else { return }
+                        DispatchQueue.main.async {
+                            withAnimation(.easeInOut(duration: 0.2)) { reader.scrollTo(CardCompare.panelId(row), anchor: .center) }
+                        }
+                    }
+            }
             // An export's row has no description to write.
             if !isSettings {
                 Divider()
@@ -262,8 +273,20 @@ struct PropertyPanel: View {
             LineProperties(model: model, ref: ref, editable: editable)
         case .row(let card):
             CardDetails(model: model, part: .row, card: card, editable: editable) { model.showCard($0) }
+                .environment(\.compareShown, comparedRow(card))
+                .environment(\.comparedCard, model.compared(card.id))
+                .environment(\.comparedField, comparedFieldPath(card))
         case .card(let card):
+            if let compared = model.compared(card.id) {
+                // Compared: what changed first where the editor marks nothing, the lines apart, and main's value
+                // under each that changed.
+                if CardCompare.listsChanges(card) { CompareChanges(model: model, compared: compared) }
+                CompareLinesGroup(model: model, compared: compared)
+            }
             CardDetails(model: model, part: .card, card: card, editable: editable) { model.showCard($0) }
+                .environment(\.compareShown, model.compared(card.id).map { CardCompare.properties($0, in: model.detail) } ?? [:])
+                .environment(\.compareLitRow, model.compareLit.flatMap(CardCompare.panelRow))
+                .environment(\.comparedCard, model.compared(card.id))
             if card.isCodeFile { FileSymbolsProperties(model: model, file: card) }
         case .ghost(let ghost):
             GhostProperties(model: model, ghost: ghost, editable: editable)
@@ -375,6 +398,41 @@ struct PropertyPanel: View {
         }
     }
 
+    /// The values of the field picked that changed, while its card is compared.
+    private func comparedRow(_ card: SchemaNode) -> [String: CardCompare.Shown] {
+        guard let compared = model.compared(card.id), let path = comparedFieldPath(card) else { return [:] }
+        return CardCompare.fieldProperties(compared, path: path)
+    }
+
+    /// The path of the field picked, as its card compared draws it; nil while the card is not compared.
+    private func comparedFieldPath(_ card: SchemaNode) -> String? {
+        guard let compared = model.compared(card.id), let field = model.selectedField,
+              let line = CardCompare.fieldLines(compared).first(where: { $0.field.id == field.field.id && $0.change != .remove })
+        else { return nil }
+        return line.path
+    }
+
+    /// The panel's row the band's arrows went to, while the card is in the panel.
+    private var litPanelRow: String? {
+        guard case .card = subject else { return nil }
+        return model.compareLit.flatMap(CardCompare.panelRow)
+    }
+
+    /// Whether the band's arrows went to the card's description, the card in the panel.
+    private var litDescription: Bool {
+        guard case .card = subject else { return false }
+        return model.compareLit.flatMap(CardCompare.panelRow) == "description"
+    }
+
+    /// main's description of what is picked, while its card is compared and it changed.
+    private var comparedDescription: CardCompare.Shown? {
+        switch subject {
+        case .card(let card): model.compared(card.id).flatMap { CardCompare.properties($0, in: model.detail)["description"] }
+        case .row(let card): comparedRow(card)["description"]
+        default: nil
+        }
+    }
+
     private var descriptionPane: some View {
         VStack(alignment: .leading, spacing: 4) {
             let found = describable
@@ -399,9 +457,11 @@ struct PropertyPanel: View {
             } else {
                 Text(L10n[.Properties.descriptionNone]).font(.app(11)).foregroundStyle(.tertiary)
             }
+            if let shown = comparedDescription { CompareWas(shown: shown) }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: 110, maxHeight: 180, alignment: .topLeading)
+        .compareMark(comparedDescription?.change, lit: litDescription)
     }
 }
 
@@ -486,6 +546,10 @@ struct PropertyRow<Value: View>: View {
     var help: String
     @ViewBuilder var value: Value
 
+    /// While its card is compared: what became of this value, and main's, said under it.
+    @Environment(\.compareShown) private var compareShown
+    @Environment(\.compareLitRow) private var compareLitRow
+
     init(_ name: String, help: String = "", @ViewBuilder value: () -> Value) {
         self.name = name
         self.help = help
@@ -507,13 +571,18 @@ struct PropertyRow<Value: View>: View {
             .padding(.leading, 18)
             .padding(.trailing, 6)
             .padding(.top, 4)
-            value
+            VStack(alignment: .leading, spacing: 2) {
+                value
+                if let shown = compareShown[name] { CompareWas(shown: shown) }
+            }
                 .font(.app(11.5))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 1)
         }
         .padding(.vertical, 3)
+        .compareMark(compareShown[name]?.change, lit: compareLitRow == name)
+        .id(CardCompare.panelId(name))
         .overlay(alignment: .leading) {
             Rectangle().fill(Color.secondary.opacity(0.15)).frame(width: 1).padding(.leading, PropertyLayout.nameWidth)
         }

@@ -103,8 +103,7 @@ extension AppModel {
         if highlight { fields["highlight"] = true }
         if let symbol, !symbol.isEmpty { fields["symbol"] = symbol }
         do {
-            let answer = try core.request("file_text", fields)
-            return FileText(answer as? [String: Any] ?? [:])
+            return try core.asked(Ask<FileText>.decoded("file_text", fields, as: FileText.Answer.self) { FileText($0) })
         } catch {
             return FileText(problem: ErrorText.said(error))
         }

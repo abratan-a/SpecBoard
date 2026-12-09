@@ -1735,6 +1735,42 @@
         }
       }
     },
+    "spec.renameMessage" : {
+      "comment" : "Said under the title of the sheet a scenario is renamed in.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The lines to its tests and the paths that name it follow the new name."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "テストへの線と、この Scenario を指すパスは新しい名前に付いて行きます。"
+          }
+        }
+      }
+    },
+    "spec.renameTitle" : {
+      "comment" : "Title of the sheet a scenario of a spec is renamed in.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename scenario"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scenario の名前を変える"
+          }
+        }
+      }
+    },
     "spec.scenarios" : {
       "comment" : "Heading of the scenarios in a spec's editor.",
       "extractionState" : "manual",

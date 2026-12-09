@@ -28,6 +28,9 @@ struct BranchMarks: Equatable {
     var gone = Gone()
     /// How many cards main changed, made or removed since the branch was made: what taking main in brings.
     var mainMoved = 0
+    /// What changed in each card the branch changed, by its id (`card_compare`'s `parts`): what the button
+    /// that compares a card counts, and what a card's face marks on a map. None for a card made or removed.
+    var parts: [String: [ComparePart]] = [:]
 
     /// The cards, card ghosts, flows' nodes and sections a branch removed, read as the project's are.
     struct Gone: Equatable {
@@ -59,6 +62,80 @@ struct BranchMarks: Equatable {
         if sectionsMade.contains(id) { return .made }
         if sectionsChanged.contains(id) { return .changed }
         return nil
+    }
+}
+
+/// One place of a card that two versions of it hold apart, as the core says it (`card_compare`, the
+/// `parts` of `branch_marks`): a unit as a merge's conflicts are counted, added, changed or removed, and
+/// where it is — a row by its table and its path in the card (and its path before, when its name or
+/// parent changed), a line by its id, a field of the card by its name, anything else by its key.
+nonisolated struct ComparePart: Hashable, Sendable, Decodable {
+    enum Change: String, Hashable, Sendable, Decodable { case add, change, remove }
+
+    /// A value of a data card's `data` that changed, by its path among the values (`ship.zip`, `tags[1]`).
+    struct Value: Hashable, Sendable, Decodable {
+        var path: String
+        var change: Change
+    }
+
+    var unit: String
+    var change: Change
+    var rows: String? = nil
+    var path: String? = nil
+    var was: String? = nil
+    var line: String? = nil
+    var field: String? = nil
+    var key: String? = nil
+    /// For the field `data`: each value that changed.
+    var data: [Value]? = nil
+
+    /// What the card held there before, by its path: where it was, or where it is when it did not move.
+    var before: String? { was ?? path }
+}
+
+/// A card as a branch changed it, against what it was when the branch copied it (`card_compare`): or that
+/// the branch made it (`made`), or holds nothing of its own of it (neither).
+struct CardComparison: Equatable {
+    var changed = false
+    var made = false
+    /// The card as the branch copied it from main, read as the project's cards are.
+    var base: SchemaNode? = nil
+    var parts: [ComparePart] = []
+    /// main changed the card too after the branch copied it.
+    var mainChanged = false
+}
+
+/// What a card's face on a map marks of what the branch changed in it: its rows by their paths, and what
+/// it took out, said at its end.
+nonisolated struct FaceMarks: Hashable, Sendable {
+    var rows: [String: ComparePart.Change] = [:]
+    var removed: [String] = []
+
+    var isEmpty: Bool { rows.isEmpty && removed.isEmpty }
+
+    /// The start of the path of a row that says what was taken out: no row of a card's own begins so.
+    static let removedRow = "#removed."
+
+    /// What a card's face marks of what changed in it: the rows of its own table (an entity's fields, an enum's
+    /// values) by their paths, and a data card's values; nothing for a card the branch made or left as it was.
+    init(_ parts: [ComparePart]) {
+        for part in parts {
+            if part.field == "data", let values = part.data {
+                for value in values { put(value.path, value.change) }
+            } else if part.rows != nil, let path = part.path {
+                put(path, part.change)
+            }
+        }
+    }
+
+    init() {}
+
+    private mutating func put(_ path: String, _ change: ComparePart.Change) {
+        if change == .remove {
+            if !removed.contains(path) { removed.append(path) }
+        } else {
+            rows[path] = change
+        }
     }
 }
 

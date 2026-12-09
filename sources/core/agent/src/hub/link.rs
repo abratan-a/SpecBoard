@@ -735,16 +735,15 @@ impl Link {
                         let first = said.t == "ready";
                         let members = said.members.unwrap_or_default();
                         let kept = self.while_kept(stop, || {
-                            let since = {
-                                let mut state = locked(&self.state);
-                                state.members = members;
-                                first.then(|| {
-                                    let since = now();
-                                    state.is = Is::Up { since };
-                                    since
-                                })
-                            };
+                            locked(&self.state).members = members;
+                            // The core first: an app that sees the link up calls through it at
+                            // once, and the core refuses a call while it thinks the link down.
                             self.tell_core(true);
+                            let since = first.then(|| {
+                                let since = now();
+                                locked(&self.state).is = Is::Up { since };
+                                since
+                            });
                             let mut woken = locked(&self.woken);
                             woken.up = true;
                             woken.shares = true;

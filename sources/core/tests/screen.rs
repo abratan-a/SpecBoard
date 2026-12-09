@@ -292,7 +292,8 @@ fn a_branch_marks_what_it_and_main_did_since() {
 
     let none = json!({"changed": [], "made": [], "removed": [], "mainChanged": [],
         "sectionsChanged": [], "sectionsMade": [], "sectionsRemoved": [],
-        "gone": {"schemas": [], "ghosts": [], "inner": [], "sections": []}, "mainMoved": 0});
+        "gone": {"schemas": [], "ghosts": [], "inner": [], "sections": []}, "mainMoved": 0,
+        "parts": {}});
     assert_eq!(s.ok(json!({"op": "branch_marks"})), none);
     assert_eq!(
         s.ok(json!({"op": "branch_marks", "branch": "~board"})),
@@ -302,6 +303,287 @@ fn a_branch_marks_what_it_and_main_did_since() {
         s.refused(json!({"op": "branch_marks", "branch": "nope"})),
         "branch「nope」が見つかりません"
     );
+}
+
+/// The branch `work` the comparing tests start from: in Docs:Spec a row's text rewritten, a row
+/// renamed, one added and one removed; in Order a field's type changed, one made required, one
+/// removed and one added, its description written on, a line added and one removed; Fresh made and
+/// Line left as it was. Its id.
+fn compared_work(s: &Screen) -> String {
+    s.mcp("branch_create", json!({"target": "work"}));
+    let write = |tool: &str, target: &str, value: Option<Value>| {
+        let mut arguments = json!({"branch": "work", "target": target});
+        if let Some(value) = value {
+            arguments["value"] = value;
+        }
+        s.mcp(tool, arguments);
+    };
+    write(
+        "card_update",
+        "Docs:Spec.intro.body",
+        Some(json!({"body": "[[Schemas/Ordering:Order]] と払い戻しを扱う"})),
+    );
+    write(
+        "card_update",
+        "Docs:Spec.tables.words",
+        Some(json!({"name": "terms"})),
+    );
+    write(
+        "card_create",
+        "Docs:Spec.limits",
+        Some(json!({"kind": "item", "heading": "制限"})),
+    );
+    write("card_delete", "Docs:Spec.tables.chart", None);
+    write(
+        "card_update",
+        "Schemas/Ordering:Order",
+        Some(json!({"connections": {
+            "remove": [{"line": "signedBy"}],
+            "add": [{"line": "link", "to": "Schemas:Customer"}],
+        }})),
+    );
+    write(
+        "card_update",
+        "Schemas/Ordering:Order.total",
+        Some(json!({"type": "int"})),
+    );
+    write(
+        "card_update",
+        "Schemas/Ordering:Order.customer_id",
+        Some(json!({"required": true})),
+    );
+    write("card_delete", "Schemas/Ordering:Order.kind", None);
+    write(
+        "card_create",
+        "Schemas/Ordering:Order.coupon",
+        Some(json!({"type": "string"})),
+    );
+    write(
+        "card_update",
+        "Schemas/Ordering:Order",
+        Some(json!({"description": "注文の記録。クーポンも持つ"})),
+    );
+    write(
+        "card_create",
+        "Schemas:Fresh",
+        Some(json!({"kind": "entity"})),
+    );
+    s.branch_id("work")
+}
+
+/// Each part a comparison says, in one line: what happened, and where (`change rows total`,
+/// `change rows tables.terms ← tables.words`, `add line <id>`, `change field description`).
+fn parts_said(compared: &Value) -> Vec<String> {
+    compared["parts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{compared}"))
+        .iter()
+        .map(|p| {
+            let change = p["change"].as_str().unwrap();
+            let at = if let Some(table) = p["rows"].as_str() {
+                let mut at = format!("rows {}", p["path"].as_str().unwrap());
+                if table != "fields" && table != "rows" {
+                    at = format!("{table} {}", p["path"].as_str().unwrap());
+                }
+                if let Some(was) = p["was"].as_str() {
+                    at = format!("{at} ← {was}");
+                }
+                at
+            } else if let Some(line) = p["line"].as_str() {
+                format!("line {line}")
+            } else if let Some(field) = p["field"].as_str() {
+                format!("field {field}")
+            } else {
+                format!("key {}", p["key"].as_str().unwrap())
+            };
+            format!("{change} {at}")
+        })
+        .collect()
+}
+
+/// The first object anywhere in `value` with the name `name`.
+fn named_in<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
+    match value {
+        Value::Object(o) => {
+            if o.get("name").and_then(Value::as_str) == Some(name) {
+                return Some(value);
+            }
+            o.values().find_map(|v| named_in(v, name))
+        }
+        Value::Array(a) => a.iter().find_map(|v| named_in(v, name)),
+        _ => None,
+    }
+}
+
+/// The id of the line of a kind `card` holds in a tree, as the screen reads the card.
+fn line_id(s: &Screen, branch: &str, card: &str, line: &str) -> String {
+    s.card(branch, card)["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["line"] == line)
+        .unwrap_or_else(|| panic!("{card} {line}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_card_is_compared_with_what_the_branch_copied_unit_by_unit() {
+    let s = Screen::new();
+    let ids = s.ids();
+    let spec_in_main = s.card("", &ids["Spec"]);
+    let order_in_main = s.card("", &ids["Order"]);
+    let signed = line_id(&s, "", &ids["Order"], "signedBy");
+    let work = compared_work(&s);
+    let linked = line_id(&s, &work, &ids["Order"], "link");
+    let spec = s.ok(json!({"op": "card_compare", "branch": work, "card": ids["Spec"]}));
+    let order = s.ok(json!({"op": "card_compare", "branch": work, "card": ids["Order"]}));
+
+    let mut said = parts_said(&spec);
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            "add rows limits",
+            "change rows intro.body",
+            "change rows tables.terms ← tables.words",
+            "remove rows tables.chart",
+        ],
+        "{spec}"
+    );
+    let mut said = parts_said(&order);
+    said.sort();
+    let mut wanted = vec![
+        "add rows coupon".to_string(),
+        "change rows customer_id".to_string(),
+        "change rows total".to_string(),
+        "remove rows kind".to_string(),
+        "change field description".to_string(),
+        format!("add line {linked}"),
+        format!("remove line {signed}"),
+    ];
+    wanted.sort();
+    assert_eq!(said, wanted, "{order}");
+    for compared in [&spec, &order] {
+        assert_eq!(compared["changed"], true, "{compared}");
+        assert_eq!(compared["mainChanged"], false, "{compared}");
+    }
+
+    // The same units, in the same order, as branch_read's diff says them.
+    let read = s.mcp(
+        "branch_read",
+        json!({"target": "work", "value": {"as": "diff", "path": ["Docs:Spec", "Schemas/Ordering:Order"]}}),
+    );
+    for (path, compared) in [("Docs:Spec", &spec), ("Schemas/Ordering:Order", &order)] {
+        let units: Vec<&str> = read["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["path"] == path)
+            .unwrap_or_else(|| panic!("{read}"))["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["unit"].as_str().unwrap())
+            .collect();
+        let parts: Vec<&str> = compared["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["unit"].as_str().unwrap())
+            .collect();
+        assert_eq!(parts, units, "{path}");
+    }
+
+    // What the branch copied, as the screen reads a card.
+    assert_eq!(spec["base"], spec_in_main);
+    assert_eq!(order["base"], order_in_main);
+    assert!(named_in(&spec["base"], "words").is_some());
+    assert!(named_in(&spec["base"], "chart").is_some());
+    assert!(named_in(&spec["base"], "limits").is_none());
+    assert_eq!(
+        named_in(&order["base"], "total").unwrap()["type"],
+        "decimal"
+    );
+    assert!(named_in(&order["base"], "kind").is_some());
+}
+
+#[test]
+fn a_card_made_or_untouched_has_nothing_to_compare_and_main_changing_it_is_said() {
+    let s = Screen::new();
+    let ids = s.ids();
+    let work = compared_work(&s);
+    s.mcp(
+        "card_update",
+        json!({"target": "Schemas/Ordering:Order", "value": {"description": "main で書いた"}}),
+    );
+    let fresh = s.detail(&work)["schemas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Fresh")
+        .unwrap()["id"]
+        .clone();
+    let compare = |card: &Value| s.ok(json!({"op": "card_compare", "branch": work, "card": card}));
+    assert_eq!(compare(&fresh), json!({"made": true}));
+    assert_eq!(compare(&json!(ids["Line"])), json!({"changed": false}));
+    let order = compare(&json!(ids["Order"]));
+    assert_eq!(order["mainChanged"], true, "{order}");
+    // What main did since is not mixed in: the description as the branch copied it.
+    assert_eq!(order["base"]["description"], "注文の記録", "{order}");
+    assert!(
+        parts_said(&order).contains(&"change field description".to_string()),
+        "{order}"
+    );
+
+    for branch in [None, Some("~board")] {
+        let mut request = json!({"op": "card_compare", "card": ids["Order"]});
+        if let Some(branch) = branch {
+            request["branch"] = branch.into();
+        }
+        assert_eq!(s.refused(request), "比べる branch を指定してください");
+    }
+    assert_eq!(
+        s.refused(json!({"op": "card_compare", "branch": "nope", "card": ids["Order"]})),
+        "branch「nope」が見つかりません"
+    );
+}
+
+#[test]
+fn a_merge_result_compares_each_card_with_main() {
+    let s = Screen::new();
+    let ids = s.ids();
+    let work = compared_work(&s);
+    let order_in_main = s.card("", &ids["Order"]);
+    let in_work = s.ok(json!({"op": "card_compare", "branch": work, "card": ids["Order"]}));
+    let opened = s.ok(json!({"op": "merge_result_open", "source": work}));
+    let result = opened["branch"].as_str().unwrap();
+    let order = s.ok(json!({"op": "card_compare", "branch": result, "card": ids["Order"]}));
+    assert_eq!(order["base"], order_in_main);
+    assert_eq!(parts_said(&order), parts_said(&in_work));
+    assert_eq!(order["mainChanged"], false);
+}
+
+#[test]
+fn a_branch_marks_the_parts_of_each_card_it_changed() {
+    let s = Screen::new();
+    let ids = s.ids();
+    let work = compared_work(&s);
+    let marks = s.ok(json!({"op": "branch_marks", "branch": work}));
+    let parts = marks["parts"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{marks}"));
+    let mut keys: Vec<&String> = parts.keys().collect();
+    keys.sort();
+    let mut wanted = vec![&ids["Spec"], &ids["Order"]];
+    wanted.sort();
+    assert_eq!(keys, wanted, "{marks}");
+    for card in [&ids["Spec"], &ids["Order"]] {
+        let compared = s.ok(json!({"op": "card_compare", "branch": work, "card": card}));
+        assert_eq!(parts[card.as_str()], compared["parts"], "{card}");
+    }
+    assert_eq!(s.ok(json!({"op": "branch_marks"}))["parts"], json!({}));
 }
 
 /// What `branch_read` lists of a branch, by its paths, as ids by the main of now.

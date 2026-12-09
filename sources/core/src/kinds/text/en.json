@@ -147,6 +147,62 @@
   "from": "固定値",
   "text": "Fixed value"
  },
+ "cards.record.rows.fields.fields.default.label": {
+  "from": "既定値",
+  "text": "Default"
+ },
+ "cards.record.rows.fields.fields.default.description": {
+  "from": "値が書かれていないときの値（JSON）。フィールドが受ける値だけで、const とは一緒に書けない",
+  "text": "The value used when none is written (JSON): only a value the field accepts, and not together with const"
+ },
+ "cards.record.rows.fields.fields.minimum.label": {
+  "from": "最小",
+  "text": "Minimum"
+ },
+ "cards.record.rows.fields.fields.minimum.description": {
+  "from": "値の下限（含む）。int・float・decimal のフィールドだけ。配列なら要素ごと",
+  "text": "The lowest value, inclusive. int, float and decimal fields only; for an array, each element"
+ },
+ "cards.record.rows.fields.fields.maximum.label": {
+  "from": "最大",
+  "text": "Maximum"
+ },
+ "cards.record.rows.fields.fields.maximum.description": {
+  "from": "値の上限（含む）。int・float・decimal のフィールドだけ。配列なら要素ごと",
+  "text": "The highest value, inclusive. int, float and decimal fields only; for an array, each element"
+ },
+ "cards.record.rows.fields.fields.minLength.label": {
+  "from": "最短の字数",
+  "text": "Minimum length"
+ },
+ "cards.record.rows.fields.fields.minLength.description": {
+  "from": "字数の下限（コードポイントの数）。string・text・url・email のフィールドだけ。配列なら要素ごと",
+  "text": "The fewest characters (code points). string, text, url and email fields only; for an array, each element"
+ },
+ "cards.record.rows.fields.fields.maxLength.label": {
+  "from": "最長の字数",
+  "text": "Maximum length"
+ },
+ "cards.record.rows.fields.fields.maxLength.description": {
+  "from": "字数の上限（コードポイントの数）。string・text・url・email のフィールドだけ。配列なら要素ごと",
+  "text": "The most characters (code points). string, text, url and email fields only; for an array, each element"
+ },
+ "cards.record.rows.fields.fields.minItems.label": {
+  "from": "最少の個数",
+  "text": "Minimum items"
+ },
+ "cards.record.rows.fields.fields.minItems.description": {
+  "from": "配列の個数の下限。配列のフィールドだけ",
+  "text": "The fewest elements of the array. Array fields only"
+ },
+ "cards.record.rows.fields.fields.maxItems.label": {
+  "from": "最多の個数",
+  "text": "Maximum items"
+ },
+ "cards.record.rows.fields.fields.maxItems.description": {
+  "from": "配列の個数の上限。配列のフィールドだけ",
+  "text": "The most elements of the array. Array fields only"
+ },
  "cards.record.rows.fields.fields.unique.label": {
   "from": "一意",
   "text": "Unique"
@@ -186,6 +242,14 @@
  "cards.entity.context.not_for": {
   "from": "何かの中に入るだけの形（value）",
   "text": "A shape that only goes inside something else (value)"
+ },
+ "cards.entity.fields.indexes.label": {
+  "from": "インデックス",
+  "text": "Indexes"
+ },
+ "cards.entity.fields.indexes.description": {
+  "from": "[{fields, unique}]。fields はフィールドの名前（1 つ以上、並びのとおり。入れ子は a.b）、unique は一意のインデックス。フィールド 1 つの一意はフィールドの unique で書く",
+  "text": "[{fields, unique}]: fields are field names (one or more, in the index's order; nested as a.b), unique for a unique index. A unique index on one field is written as the field's unique"
  },
  "cards.value.label": {
   "from": "値オブジェクト",
@@ -1436,16 +1500,32 @@
   "text": "The field's type becomes the partner's shape"
  },
  "lines.embed.context.purpose": {
-  "from": "フィールドの型が相手の形になる。フィールドの型が相手になる（相手の形をそのまま持つ）。線を外すとフィールドの型は string に戻る",
-  "text": "The field's type becomes the partner's shape. The type of the field becomes the partner (it holds the partner's shape as it is). Removing the line returns the type of the field to string"
+  "from": "フィールドの型が相手の形になる。フィールドの型が相手になる（相手の形をそのまま持つ）。1 つのフィールドから 2 本以上引くと、値は相手の形のどれか（形どうしの和。相手は entity と value）。線を全部外すとフィールドの型は string に戻る",
+  "text": "The field's type becomes the partner's shape. The type of the field becomes the partner (it holds the partner's shape as it is). With two lines or more from one field, its value is one of the partners' shapes (a union of shapes; the partners are entities and values). Removing every line returns the type of the field to string"
  },
  "lines.embed.context.use_when": {
-  "from": "住所や金額のように、相手の形をフィールドにそのまま持つとき",
-  "text": "When a field holds the partner's shape as it is, such as an address or an amount"
+  "from": "住所や金額のように、相手の形をフィールドにそのまま持つとき。値がいくつかの形のどれかのとき（支払いがカードか振込か）",
+  "text": "When a field holds the partner's shape as it is, such as an address or an amount. When its value is one of several shapes (a payment by card or by bank transfer)"
  },
  "lines.embed.context.not_for": {
   "from": "相手を ID で指すだけのとき（points）",
   "text": "When it only points at the partner by ID (points)"
+ },
+ "lines.embed.fields.when.label": {
+  "from": "この形になる条件",
+  "text": "Condition for this shape"
+ },
+ "lines.embed.fields.when.description": {
+  "from": "カードの判別子の値がこれのとき、フィールドはこの線の相手の形。書くなら、同じフィールドの線の全部に書く",
+  "text": "When the card's discriminator has this value, the field has this line's partner's shape. If written, write it on every line from the same field"
+ },
+ "lines.embed.fields.when.fields.field.label": {
+  "from": "判別子のフィールド",
+  "text": "Discriminator field"
+ },
+ "lines.embed.fields.when.fields.equals.label": {
+  "from": "選ばれる値",
+  "text": "Value that selects it"
  },
  "lines.points.label": {
   "from": "ID で指す",
@@ -1564,8 +1644,8 @@
   "text": "The document that states the rules a flow follows"
  },
  "lines.rules.context.purpose": {
-  "from": "flow が従うルールを書いたドキュメント。flow のルールを書いた note・freedoc・structdoc か、structdoc の項目",
-  "text": "The document that states the rules a flow follows. A note, freedoc or structdoc that states the rules of a flow, or an item of a structdoc"
+  "from": "flow が従うルールを書いたドキュメント。flow のルールを書いた note・freedoc・structdoc か、structdoc の項目。ルールは 1 か所に書き、判断の条件はルールを言い直さずにその行を [[パス]] で指す",
+  "text": "The document that states the rules a flow follows. A note, freedoc or structdoc that states the rules of a flow, or an item of a structdoc. State a rule once: conditions point at its row with [[path]] rather than saying it over"
  },
  "lines.rules.context.use_when": {
   "from": "flow のルールを書いたドキュメントや項目をつなぐとき",
@@ -1660,8 +1740,8 @@
   "text": "Condition"
  },
  "lines.condition.fields.when.description": {
-  "from": "文字で書き、評価しない。[[パス]] と列挙の値で書ける",
-  "text": "Written as text and not evaluated. It can be written with [[path]] and enumeration values"
+  "from": "文字で書き、評価しない。[[パス]] と列挙の値で書ける。ルールの線のある flow では、ルールの行を [[パス]] で指す",
+  "text": "Written as text and not evaluated. It can be written with [[path]] and enumeration values. In a flow with rules, point at the rule's row with [[path]]"
  },
  "lines.else.label": {
   "from": "それ以外",

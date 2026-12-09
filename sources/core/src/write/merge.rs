@@ -21,8 +21,8 @@
 
 use super::{Table, Tx, db};
 use rusqlite::{Connection, params};
-use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Which side a conflict takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -451,6 +451,27 @@ fn rows_at_one_name(doc: &Map<String, Value>) -> Vec<(String, Vec<String>)> {
         if by_row(card, name) {
             gather(rows_of(doc, name), name, "", &mut out);
         }
+    }
+    out
+}
+
+/// A version's embedding lines (`embed`) by the field they leave, each as its unit (`c:<id>`) and what
+/// it holds, in the units' order.
+fn embeds(units: &HashMap<String, Value>) -> BTreeMap<String, Vec<(String, String)>> {
+    let mut out: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for (unit, line) in units {
+        if !unit.starts_with("c:") || line.get("line").and_then(Value::as_str) != Some("embed") {
+            continue;
+        }
+        let Some(from) = line.get("from").and_then(Value::as_str) else {
+            continue;
+        };
+        out.entry(from.to_string())
+            .or_default()
+            .push((unit.clone(), canonical(line)));
+    }
+    for lines in out.values_mut() {
+        lines.sort();
     }
     out
 }
@@ -958,30 +979,31 @@ impl Labels {
         out
     }
 
+    /// A row of the table `name` by its path among its parents in the card (`address.zip`,
+    /// `auth.login`); none when these versions do not hold it.
+    fn row_path(&self, name: &str, id: &str) -> Option<String> {
+        let mut names = Vec::new();
+        let mut at = Some(id.to_string());
+        let mut seen = HashSet::new();
+        while let Some(here) = at {
+            if !seen.insert(here.clone()) {
+                break;
+            }
+            let Some((said, parent)) = self.rows.get(&(name.to_string(), here)) else {
+                break;
+            };
+            names.insert(0, said.clone());
+            at = parent.clone();
+        }
+        (!names.is_empty()).then(|| crate::pathtext::join_names(names.iter().map(String::as_str)))
+    }
+
     /// A row by its path among its parents (`fields.address.zip`, `rows.auth.login`,
     /// `values.paid`, `versions.v0_2_34`), a line by what it is, any other by its key.
     fn label(&self, unit: &str) -> String {
         if let Some((name, id)) = unit.strip_prefix("r:").and_then(|r| r.split_once(':')) {
-            let mut names = Vec::new();
-            let mut at = Some(id.to_string());
-            let mut seen = HashSet::new();
-            while let Some(here) = at {
-                if !seen.insert(here.clone()) {
-                    break;
-                }
-                let Some((said, parent)) = self.rows.get(&(name.to_string(), here)) else {
-                    break;
-                };
-                names.insert(0, said.clone());
-                at = parent.clone();
-            }
-            if names.is_empty() {
-                names.push(id.to_string());
-            }
-            return format!(
-                "{name}.{}",
-                crate::pathtext::join_names(names.iter().map(String::as_str))
-            );
+            let path = self.row_path(name, id).unwrap_or_else(|| id.to_string());
+            return format!("{name}.{path}");
         }
         if let Some(id) = unit.strip_prefix("c:") {
             return self
@@ -1234,6 +1256,98 @@ fn rehome(result: &mut HashMap<String, Value>, sides: [&HashMap<String, Value>; 
     }
 }
 
+/// A line as a write tells one already there: its kind, where it leaves, its partner, where it
+/// lands and its fields (`tools::lines`, `alreadyThere`). Its words are not in it.
+fn line_said(line: &Value) -> String {
+    let word = |key: &str| line.get(key).and_then(Value::as_str).unwrap_or_default();
+    let fields = line
+        .get("fields")
+        .filter(|f| f.as_object().is_some_and(|f| !f.is_empty()))
+        .cloned()
+        .unwrap_or(Value::Null);
+    canonical(&json!([
+        word("line"),
+        word("from"),
+        word("to"),
+        word("at"),
+        fields
+    ]))
+}
+
+/// The two sides with each line both added alike — the same as a write tells it — under one
+/// id, so that it merges as one line: kept apart, the two would be two lines a write could never
+/// make. The id is the one `main` holds of the two, else the target's: main's history then shows
+/// no line taken out and put back, its record of the code (`code_marks`) stays on it, and a
+/// branch that took main in holds main's card again where that was all it changed. None when no
+/// line was added alike.
+fn same_lines(
+    ancestor: Option<&Map<String, Value>>,
+    source: &Map<String, Value>,
+    target: &Map<String, Value>,
+    main: Option<&Map<String, Value>>,
+) -> Option<(Map<String, Value>, Map<String, Value>)> {
+    let base: HashSet<String> = line_sequence(ancestor).into_iter().collect();
+    let in_main: HashSet<String> = line_sequence(main).into_iter().collect();
+    let (in_source, in_target): (HashSet<String>, HashSet<String>) = (
+        line_sequence(Some(source)).into_iter().collect(),
+        line_sequence(Some(target)).into_iter().collect(),
+    );
+    // Lines one side added that the other does not hold by their id, as said, in its order.
+    let added = |doc: &Map<String, Value>, other: &HashSet<String>| -> Vec<(String, String)> {
+        doc.get("connections")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|line| {
+                let id = line.get("id").and_then(Value::as_str)?;
+                (!base.contains(id) && !other.contains(id))
+                    .then(|| (id.to_string(), line_said(line)))
+            })
+            .collect()
+    };
+    let mut theirs: HashMap<String, VecDeque<String>> = HashMap::new();
+    for (id, said) in added(target, &in_source) {
+        theirs.entry(said).or_default().push_back(id);
+    }
+    let pairs: Vec<(String, String)> = added(source, &in_target)
+        .into_iter()
+        .filter_map(|(id, said)| Some((id, theirs.get_mut(&said)?.pop_front()?)))
+        .collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    // Each side's ids to give the other's.
+    let (mut of_source, mut of_target): (HashMap<&str, &str>, HashMap<&str, &str>) =
+        (HashMap::new(), HashMap::new());
+    for (s, t) in &pairs {
+        if in_main.contains(s) && !in_main.contains(t) {
+            of_target.insert(t, s);
+        } else {
+            of_source.insert(s, t);
+        }
+    }
+    let renamed = |doc: &Map<String, Value>, to: &HashMap<&str, &str>| {
+        let mut doc = doc.clone();
+        for line in doc
+            .get_mut("connections")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(&now) = line
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| to.get(id))
+            {
+                line["id"] = Value::from(now);
+            }
+        }
+        doc
+    };
+    Some((renamed(source, &of_source), renamed(target, &of_target)))
+}
+
+/// `main`: the card as main holds it now, whose ids the lines both sides added alike keep.
 fn merge3(
     kind: Kind,
     ancestor: Option<&Map<String, Value>>,
@@ -1241,12 +1355,24 @@ fn merge3(
     target: Option<&Map<String, Value>>,
     take: Option<&HashMap<String, Side>>,
     keys: Option<&DataKeys>,
+    main: Option<&Map<String, Value>>,
 ) -> Outcome {
+    let folded = match (kind, source, target) {
+        (Kind::Card, Some(s), Some(t)) => same_lines(ancestor, s, t, main),
+        _ => None,
+    };
+    // What the result is told against: the target as it holds it, not as folded.
+    let held = target;
+    let (source, target) = match &folded {
+        Some((s, t)) => (Some(s), Some(t)),
+        None => (source, target),
+    };
     let (a, s, t) = (ancestor.map(text), source.map(text), target.map(text));
-    let kept = |changes| Outcome {
+    let renamed = folded.is_some() && t != held.map(text);
+    let kept = |changes: bool| Outcome {
         result: target.cloned(),
         conflicts: Vec::new(),
-        changes,
+        changes: changes || renamed,
     };
     if s == t || s == a {
         return kept(false);
@@ -1373,6 +1499,68 @@ fn merge3(
             ));
         }
     }
+    // The shapes a field embeds are its lines from it together — one shape, or a union of those: both
+    // sides changing them apart is one conflict of the field, not their lines put side by side.
+    if kind == Kind::Card {
+        let (was, now, held) = (embeds(&base), embeds(&mine), embeds(&theirs));
+        let mut fields: Vec<&String> = was.keys().chain(now.keys()).chain(held.keys()).collect();
+        fields.sort();
+        fields.dedup();
+        for field in fields {
+            let group = |by: &BTreeMap<String, Vec<(String, String)>>| {
+                by.get(field).cloned().unwrap_or_default()
+            };
+            let (w, n, h) = (group(&was), group(&now), group(&held));
+            if n == h || n == w || h == w {
+                continue;
+            }
+            let lines: Vec<&String> = {
+                let mut all: Vec<&String> =
+                    w.iter().chain(&n).chain(&h).map(|(unit, _)| unit).collect();
+                all.sort();
+                all.dedup();
+                all
+            };
+            if lines.iter().any(|unit| settled.contains(*unit)) {
+                continue;
+            }
+            let unit = format!("e:{field}");
+            let label = format!("connections.{}.{field}", "embed");
+            for line in &lines {
+                settled.insert((*line).clone());
+            }
+            match chosen(&label, &unit) {
+                Some(Side::Source) => {
+                    for line in &lines {
+                        match mine.get(*line) {
+                            Some(v) => result.insert((*line).clone(), v.clone()),
+                            None => result.remove(*line),
+                        };
+                    }
+                }
+                Some(Side::Target) => {}
+                None => {
+                    let said = |units: &HashMap<String, Value>,
+                                doc: Option<&Map<String, Value>>| {
+                        let list: Vec<Value> = line_sequence(doc)
+                            .iter()
+                            .map(|id| format!("c:{id}"))
+                            .filter(|key| lines.contains(&key))
+                            .filter_map(|key| units.get(&key).cloned())
+                            .collect();
+                        (!list.is_empty()).then_some(Value::Array(list))
+                    };
+                    conflicts.push((
+                        unit,
+                        label,
+                        said(&base, ancestor),
+                        said(&mine, Some(source_doc)),
+                        said(&theirs, Some(target_doc)),
+                    ));
+                }
+            }
+        }
+    }
     for unit in all {
         if settled.contains(unit) {
             continue;
@@ -1416,7 +1604,7 @@ fn merge3(
         [ancestor, Some(source_doc), Some(target_doc)],
         split,
     );
-    let changes = text(&merged) != text(target_doc);
+    let changes = held.is_none_or(|h| text(&merged) != text(h));
     Outcome {
         result: Some(merged),
         conflicts,
@@ -1448,7 +1636,7 @@ pub(crate) fn three_way(
         result,
         conflicts,
         changes,
-    } = merge3(kind, ancestor, source, target, None, None);
+    } = merge3(kind, ancestor, source, target, None, None, None);
     ThreeWay {
         result,
         conflicts,
@@ -1507,6 +1695,114 @@ pub fn unit_changes(
     out
 }
 
+/// What changed between two versions of one card or section, unit by unit as `unit_changes`
+/// names and orders them, said for the screen to put on the card: whether each was added, changed
+/// or removed, and where — a row by its table and its path in the card (and its path before, when
+/// its name or parent changed), a line by its id, a field of the card by its name, any other by
+/// its key in the document.
+pub fn unit_parts(
+    section: bool,
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+) -> Vec<Value> {
+    // Each version named by itself: a row renamed or moved is where it is now, and where it was.
+    let (then, now) = (
+        Labels::of([Some(before), None]),
+        Labels::of([Some(after), None]),
+    );
+    unit_changes(section, before, after)
+        .into_iter()
+        .map(|u| {
+            let change = match (&u.before, &u.after) {
+                (None, Some(_)) => "add",
+                (Some(_), None) => "remove",
+                _ => "change",
+            };
+            let mut part = Map::new();
+            part.insert("unit".into(), u.label.into());
+            part.insert("change".into(), change.into());
+            if let Some((table, id)) = u.unit.strip_prefix("r:").and_then(|r| r.split_once(':')) {
+                let (was, is) = (then.row_path(table, id), now.row_path(table, id));
+                part.insert("rows".into(), table.into());
+                let path = is
+                    .clone()
+                    .or_else(|| was.clone())
+                    .unwrap_or_else(|| id.into());
+                part.insert("path".into(), path.into());
+                if let (Some(was), Some(is)) = (was, is)
+                    && was != is
+                {
+                    part.insert("was".into(), was.into());
+                }
+            } else if let Some(id) = u.unit.strip_prefix("c:") {
+                part.insert("line".into(), id.into());
+            } else if let Some(field) = u.unit.strip_prefix("f:") {
+                part.insert("field".into(), field.into());
+                if field == "data" {
+                    let mut values = Vec::new();
+                    value_changes(u.before.as_ref(), u.after.as_ref(), "", &mut values);
+                    if !values.is_empty() {
+                        part.insert("data".into(), Value::Array(values));
+                    }
+                }
+            } else {
+                part.insert("key".into(), u.unit.into());
+            }
+            Value::Object(part)
+        })
+        .collect()
+}
+
+/// The values of a data card's `data` two versions hold apart, each by its path in it as a row of the
+/// data card's editor names it (`qty`, `ship.zip`, `tags[2]`): an object's values one by one, an array's
+/// elements by their places, and a value whose type changed as one changed where it is.
+fn value_changes(before: Option<&Value>, after: Option<&Value>, path: &str, out: &mut Vec<Value>) {
+    let at = |name: &str| {
+        if path.is_empty() {
+            crate::pathtext::quote(name).into_owned()
+        } else {
+            crate::pathtext::member(path, name)
+        }
+    };
+    match (before, after) {
+        (Some(Value::Object(was)), Some(Value::Object(now))) => {
+            for (name, value) in now {
+                value_changes(was.get(name), Some(value), &at(name), out);
+            }
+            for (name, value) in was.iter().filter(|(n, _)| !now.contains_key(*n)) {
+                value_changes(Some(value), None, &at(name), out);
+            }
+        }
+        (Some(Value::Array(was)), Some(Value::Array(now))) => {
+            for i in 0..was.len().max(now.len()) {
+                value_changes(was.get(i), now.get(i), &format!("{path}[{i}]"), out);
+            }
+        }
+        (None, None) => {}
+        (Some(was), Some(now)) if was == now => {}
+        // `data` written where there was none, or taken away: each of its values added or removed.
+        (None, Some(Value::Object(_))) | (Some(Value::Object(_)), None) if path.is_empty() => {
+            let none = Value::Object(Map::new());
+            value_changes(
+                Some(before.unwrap_or(&none)),
+                Some(after.unwrap_or(&none)),
+                path,
+                out,
+            );
+        }
+        // The whole of `data` is no value of a row.
+        _ if path.is_empty() => {}
+        (was, now) => {
+            let change = match (was, now) {
+                (None, _) => "add",
+                (_, None) => "remove",
+                _ => "change",
+            };
+            out.push(serde_json::json!({"path": path, "change": change}));
+        }
+    }
+}
+
 // MARK: - Working it out
 
 struct DocRow {
@@ -1529,7 +1825,7 @@ fn frozen_times(
         return Ok(HashMap::new());
     }
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, at FROM branch_frozen WHERE project_id = ? AND branch_id = ? AND tbl = ?",
         )
         .map_err(db)?;
@@ -1557,7 +1853,7 @@ fn frozen_rows(
         return Ok(HashMap::new());
     }
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, doc FROM branch_frozen WHERE project_id = ? AND branch_id = ? AND tbl = ?",
         )
         .map_err(db)?;
@@ -1670,7 +1966,7 @@ fn boxes_of(
     tree: &str,
 ) -> Result<HashMap<(String, String, String), super::Spot>, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT view, item_kind, item, x, y, w, h, pinned, look FROM places WHERE project_id = ? AND branch_id = ?",
         )
         .map_err(db)?;
@@ -1897,6 +2193,7 @@ impl Tx<'_> {
                     target_doc.as_ref(),
                     take.get(&path),
                     keys.as_ref(),
+                    main_now.as_ref(),
                 );
                 // The base the target's row is on: main now where main is mixed in, the
                 // newer of two where both sides kept one.
@@ -2577,7 +2874,7 @@ impl Tx<'_> {
         let boxes: Vec<Boxed> = {
             let mut stmt = self
                 .conn()
-                .prepare("SELECT view, item_kind, item, x, y, w, h, pinned FROM places WHERE project_id = ? AND branch_id = ?")
+                .prepare_cached("SELECT view, item_kind, item, x, y, w, h, pinned FROM places WHERE project_id = ? AND branch_id = ?")
                 .map_err(db)?;
             stmt.query_map(params![project, source], |r| {
                 Ok((
@@ -2733,7 +3030,7 @@ mod tests {
         target: Option<&Map<String, Value>>,
         take: Option<&HashMap<String, Side>>,
     ) -> Outcome {
-        super::merge3(kind, ancestor, source, target, take, None)
+        super::merge3(kind, ancestor, source, target, take, None, None)
     }
 
     #[test]
@@ -2814,6 +3111,59 @@ mod tests {
             &ids(&["a", "b"]),
         );
         assert_eq!(got, ids(&["a", "d", "b"]));
+    }
+
+    #[test]
+    fn lines_both_sides_added_are_one_when_alike_and_two_when_their_fields_differ() {
+        let card = |lines: Value| {
+            doc(
+                json!({"id": "o", "kind": "entity", "name": "Order", "fields": {},
+                "connections": lines}),
+            )
+        };
+        let base = card(json!([]));
+        let source = card(json!([
+            {"id": "s1", "line": "link", "to": "p"},
+            {"id": "s2", "line": "signedBy", "to": "k", "fields": {"payload": "a"}}]));
+        let target = card(json!([
+            {"id": "t1", "line": "link", "to": "p"},
+            {"id": "t2", "line": "signedBy", "to": "k", "fields": {"payload": "b"}}]));
+        // main holding neither of the two, then the source's (a merge between two branches).
+        let in_main = card(json!([{"id": "s1", "line": "link", "to": "p"}]));
+        for (main, link) in [(None, "t1"), (Some(&in_main), "s1")] {
+            let out = super::merge3(
+                Kind::Card,
+                Some(&base),
+                Some(&source),
+                Some(&target),
+                None,
+                None,
+                main,
+            );
+            assert!(out.conflicts.is_empty(), "{link}: {:?}", out.conflicts);
+            let lines = out.result.unwrap()["connections"].clone();
+            let said: Vec<(&str, &str, &str)> = lines
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| {
+                    (
+                        l["line"].as_str().unwrap(),
+                        l["id"].as_str().unwrap(),
+                        l["fields"]["payload"].as_str().unwrap_or(""),
+                    )
+                })
+                .collect();
+            let links: Vec<&str> = said.iter().filter(|l| l.0 == "link").map(|l| l.1).collect();
+            assert_eq!(links, [link], "{link}: {lines}");
+            let mut payloads: Vec<&str> = said
+                .iter()
+                .filter(|l| l.0 == "signedBy")
+                .map(|l| l.2)
+                .collect();
+            payloads.sort();
+            assert_eq!(payloads, ["a", "b"], "{link}: {lines}");
+        }
     }
 
     #[test]
@@ -3111,5 +3461,172 @@ mod tests {
         assert_eq!(got["r:rows:x"], "rows.x");
         assert_eq!(got["r:rows:y"], "rows.x#2");
         assert_eq!(got["f:label"], "label");
+    }
+
+    /// Each part as one line: what happened and where.
+    fn parts_said(parts: &[Value]) -> Vec<String> {
+        parts
+            .iter()
+            .map(|p| {
+                let change = p["change"].as_str().unwrap();
+                let at = if let Some(table) = p["rows"].as_str() {
+                    let mut at = format!("{table} {}", p["path"].as_str().unwrap());
+                    if let Some(was) = p["was"].as_str() {
+                        at = format!("{at} ← {was}");
+                    }
+                    at
+                } else if let Some(line) = p["line"].as_str() {
+                    format!("line {line}")
+                } else if let Some(field) = p["field"].as_str() {
+                    format!("field {field}")
+                } else {
+                    format!("key {}", p["key"].as_str().unwrap())
+                };
+                format!("{change} {at}")
+            })
+            .collect()
+    }
+
+    /// The parts are in `unit_changes`' order, as many, each named as it does.
+    fn as_unit_changes(before: &Map<String, Value>, after: &Map<String, Value>) -> Vec<Value> {
+        let parts = unit_parts(false, before, after);
+        let units: Vec<String> = unit_changes(false, before, after)
+            .into_iter()
+            .map(|u| u.label)
+            .collect();
+        let named: Vec<String> = parts
+            .iter()
+            .map(|p| p["unit"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(named, units);
+        parts
+    }
+
+    #[test]
+    fn unit_parts_name_rows_by_their_paths_before_and_after() {
+        let before = doc(
+            json!({"id": "d", "kind": "structdoc", "name": "Spec", "fields": {}, "rows": {"rows": [
+            {"id": "a", "fields": {"name": "a", "kind": "item"}, "rows": {"rows": [
+                {"id": "b", "fields": {"name": "b", "kind": "text", "body": "x"}}]}},
+            {"id": "e", "fields": {"name": "e", "kind": "item"}}]}}),
+        );
+        let after = doc(
+            json!({"id": "d", "kind": "structdoc", "name": "Spec", "fields": {}, "rows": {"rows": [
+            {"id": "d", "fields": {"name": "d", "kind": "item"}},
+            {"id": "a", "fields": {"name": "a", "kind": "item"}, "rows": {"rows": [
+                {"id": "b", "fields": {"name": "c", "kind": "text", "body": "x"}}]}}]}}),
+        );
+        let mut said = parts_said(&as_unit_changes(&before, &after));
+        said.sort();
+        assert_eq!(
+            said,
+            ["add rows d", "change rows a.c ← a.b", "remove rows e"]
+        );
+
+        let before = doc(json!({"id": "o", "kind": "entity", "name": "Order",
+            "fields": {"description": "注文"},
+            "rows": {"fields": [
+                {"id": "x", "fields": {"name": "x", "type": "int"}},
+                {"id": "y", "fields": {"name": "y", "type": "string"}},
+                {"id": "z", "fields": {"name": "z", "type": "object"}}]},
+            "connections": [{"id": "l1", "line": "link", "to": "p"}]}));
+        let after = doc(json!({"id": "o", "kind": "entity", "name": "Order",
+            "fields": {"description": "注文の記録"},
+            "rows": {"fields": [
+                {"id": "x", "fields": {"name": "x", "type": "decimal"}},
+                {"id": "z", "fields": {"name": "z", "type": "object"}, "rows": {"fields": [
+                    {"id": "y", "fields": {"name": "y", "type": "string"}}]}}]},
+            "connections": [{"id": "l2", "line": "link", "to": "q"}]}));
+        let mut said = parts_said(&as_unit_changes(&before, &after));
+        said.sort();
+        assert_eq!(
+            said,
+            [
+                "add line l2",
+                "change field description",
+                "change fields x",
+                "change fields z.y ← y",
+                "remove line l1",
+            ]
+        );
+
+        let before =
+            doc(json!({"id": "t", "kind": "task", "name": "Do", "fields": {"status": "todo"}}));
+        let after =
+            doc(json!({"id": "t", "kind": "task", "name": "Done", "fields": {"status": "done"}}));
+        let mut said = parts_said(&as_unit_changes(&before, &after));
+        said.sort();
+        assert_eq!(said, ["change field status", "change key name"]);
+    }
+
+    #[test]
+    fn unit_parts_say_the_values_a_data_card_changed() {
+        let before = doc(
+            json!({"id": "i", "kind": "instance", "name": "first", "fields": {"data": {
+            "sku": "A-1", "qty": 1, "memo": "m",
+            "ship": {"zip": "100", "city": "東京"}, "tags": ["a", "b"]}}}),
+        );
+        let after = doc(
+            json!({"id": "i", "kind": "instance", "name": "first", "fields": {"data": {
+            "sku": "A-1", "qty": 2, "note": "x",
+            "ship": {"zip": "101", "city": "東京"}, "tags": ["a", "c", "d"]}}}),
+        );
+        let parts = as_unit_changes(&before, &after);
+        assert_eq!(parts_said(&parts), ["change field data"]);
+        let mut values: Vec<String> = parts[0]["data"]
+            .as_array()
+            .expect("the values the data part says")
+            .iter()
+            .map(|v| {
+                format!(
+                    "{} {}",
+                    v["change"].as_str().unwrap(),
+                    v["path"].as_str().unwrap()
+                )
+            })
+            .collect();
+        values.sort();
+        assert_eq!(
+            values,
+            [
+                "add note",
+                "add tags[2]",
+                "change qty",
+                "change ship.zip",
+                "change tags[1]",
+                "remove memo",
+            ]
+        );
+    }
+
+    #[test]
+    fn unit_parts_say_each_value_of_data_written_where_there_was_none() {
+        let empty = doc(json!({"id": "i", "kind": "instance", "name": "first", "fields": {}}));
+        let filled = doc(
+            json!({"id": "i", "kind": "instance", "name": "first", "fields": {"data": {
+            "sku": "A-1", "ship": {"zip": "100"}}}}),
+        );
+        let said = |parts: &[Value]| -> Vec<String> {
+            let mut values: Vec<String> = parts[0]["data"]
+                .as_array()
+                .expect("the values the data part says")
+                .iter()
+                .map(|v| {
+                    format!(
+                        "{} {}",
+                        v["change"].as_str().unwrap(),
+                        v["path"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            values.sort();
+            values
+        };
+        let parts = as_unit_changes(&empty, &filled);
+        assert_eq!(parts_said(&parts), ["add field data"]);
+        assert_eq!(said(&parts), ["add ship", "add sku"]);
+        let parts = as_unit_changes(&filled, &empty);
+        assert_eq!(parts_said(&parts), ["remove field data"]);
+        assert_eq!(said(&parts), ["remove ship", "remove sku"]);
     }
 }

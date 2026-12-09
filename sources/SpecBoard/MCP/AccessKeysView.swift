@@ -71,13 +71,13 @@ struct AccessKeysView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(L10n[.MCP.keysIntro])
-                .font(.app(11)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            placeNote
             if let made { madePanel(made) }
-            maker
+            HStack(spacing: 8) {
+                maker
+                // Said where keys are made, a pointer or a click away: once it has been read, it need not
+                // take the top of the page each time the page opens.
+                PropertyInfo(text: Self.aboutText(thisMac: thisMac, port: agentPort), size: 12, width: 400, faint: false)
+            }
             if let error {
                 Text(error).font(.app(11)).foregroundStyle(.red)
             }
@@ -121,12 +121,26 @@ struct AccessKeysView: View {
 
     // MARK: - Whose keys (the place the settings are of)
 
-    private var placeNote: some View {
-        // The port as digits: a number put in a Text is written as the Mac's region writes numbers (8,787).
-        Text(L10n[.MCP.keysPlaceNote(String(agentPort))])
-            .font(.app(10.5)).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+    /// The explanation of the page, for this Mac's own agent or another host's: the keys of
+    /// this Mac's agent are for the AI sessions on this Mac, not on a host the agent was put on.
+    static func introText(thisMac: Bool) -> String {
+        thisMac ? L10n[.MCP.keysIntroThisMac] : L10n[.MCP.keysIntro]
     }
+
+    /// The note after it: whose projects the keys are of, and the MCP the AI connects to at `port`.
+    static func placeNoteText(thisMac: Bool, port: UInt16) -> String {
+        // The port as digits: a number put in a Text is written as the Mac's region writes numbers (8,787).
+        thisMac ? L10n[.MCP.keysPlaceNoteThisMac(String(port))] : L10n[.MCP.keysPlaceNote(String(port))]
+    }
+
+    /// What the ⓘ beside the key maker says: the explanation, then whose keys they are and where the AI
+    /// connects with them.
+    static func aboutText(thisMac: Bool, port: UInt16) -> String {
+        introText(thisMac: thisMac) + "\n\n" + placeNoteText(thisMac: thisMac, port: port)
+    }
+
+    /// Whether these are the keys of this Mac's own agent.
+    private var thisMac: Bool { hosts.local?.id == place }
 
     /// Where the chosen agent listens for MCP.
     private var agentPort: UInt16 {

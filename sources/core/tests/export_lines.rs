@@ -279,7 +279,11 @@ fn a_lines_entry_stands_beside_the_other_entries() {
         .collect();
     assert_eq!(others, before.iter().collect::<Vec<_>>());
     // A card says both the files this export writes it to.
-    let read = ok(&core, "card_read", json!({"target": "Docs/Deep:Ship"}));
+    let read = ok(
+        &core,
+        "card_read",
+        json!({"target": "Docs/Deep:Ship", "value": {"include": ["exports"]}}),
+    );
     let written: Vec<&Value> = read["writtenTo"]
         .as_array()
         .unwrap()

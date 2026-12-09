@@ -986,10 +986,11 @@ fn members(card: &Card, project: &Project, plain: bool) -> Vec<String> {
         .iter()
         .map(|f| {
             let kind = if f.is_ref() {
-                // `Core.Address`: on a member line mermaid reads a colon as a label.
-                f.ref_schema_id
-                    .as_deref()
-                    .and_then(|id| project.card(id))
+                // `Core.Address`: on a member line mermaid reads a colon as a label. A union says
+                // every shape (`A | B`).
+                let names: Vec<String> = f
+                    .shapes()
+                    .filter_map(|id| project.card(id))
                     .map(|t| {
                         if plain {
                             ident::member_text(&t.name)
@@ -1001,7 +1002,12 @@ fn members(card: &Card, project: &Project, plain: bool) -> Vec<String> {
                             })
                         }
                     })
-                    .unwrap_or_else(|| "unknown".into())
+                    .collect();
+                if names.is_empty() {
+                    "unknown".into()
+                } else {
+                    names.join(" | ")
+                }
             } else {
                 f.kind.clone()
             };

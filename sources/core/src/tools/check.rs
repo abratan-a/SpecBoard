@@ -553,6 +553,16 @@ pub(crate) fn declared_paths(
             }
         };
     from_rules(&own, &own, &card.rules, &mut out);
+    // An entity's indexes: each field one names, checked as the path to that field.
+    for (i, index) in card.indexes.iter().enumerate() {
+        for (j, name) in index.fields.iter().enumerate() {
+            out.push(declared(
+                &own,
+                format!("indexes[{i}].fields[{j}]"),
+                &format!("{own}.{}", crate::pathtext::join_names(name.split('.'))),
+            ));
+        }
+    }
     // What a description names (the
     // links in a description are checked as a body's are): each reference once, by where it is.
     let in_text = |at: &str, place: &str, text: &str, out: &mut Vec<DeclaredPath>| {
@@ -1337,7 +1347,7 @@ pub(crate) fn ghost_problem(
 // MARK: - Tags
 
 /// Every tag in use, most-used first, then by name (`projectTags`).
-pub(crate) fn project_tags(cards: &[std::rc::Rc<Card>]) -> Vec<(String, usize)> {
+pub(crate) fn project_tags(cards: &[std::sync::Arc<Card>]) -> Vec<(String, usize)> {
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for card in cards {
         for tag in &card.tags {

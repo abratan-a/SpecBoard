@@ -556,11 +556,11 @@ fn a_document_is_read_as_one_markdown_with_its_paths_as_written() {
     assert_eq!(memo["path"], "Docs:Memo", "{both}");
     assert!(memo["rev"].is_string(), "{both}");
     assert_eq!(memo["markdown"], "メモの本文", "{both}");
-    // Not a document: refused.
+    // A kind it does not read (a store): refused.
     let said = refused(
         &core,
         "card_read",
-        json!({"target": "Schemas:Customer", "value": {"as": "markdown"}}),
+        json!({"target": "Schemas:Orders", "value": {"as": "markdown"}}),
     );
     assert!(said.contains("as: markdown で読めるのは"), "{said}");
 }
@@ -599,11 +599,19 @@ fn a_documents_markdown_says_which_card_each_table_is_and_names_its_items() {
     );
     // The card above its table; a card of no table, the path to it, not struck through.
     assert!(
-        text.contains("[[Schemas/Ordering:Order]]\n\n| 名前 | 型 | 必須 | 説明 |"),
+        text.contains(
+            "<!-- row order -->\n[[Schemas/Ordering:Order]]\n\n| 名前 | 型 | 必須 | 説明 |"
+        ),
         "{text}"
     );
-    assert!(text.contains("\n\n[[Charts/Shop:Refund]]\n\n"), "{text}");
-    assert!(text.ends_with("\n\n[[Docs:Overview]]"), "{text}");
+    assert!(
+        text.contains("\n\n<!-- row refund -->\n[[Charts/Shop:Refund]]\n\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\n\n<!-- row overview -->\n[[Docs:Overview]]"),
+        "{text}"
+    );
     assert!(!text.contains("~~"), "{text}");
     // Written out: the card's name, a link when it is written out in the same export, and the items
     // named alike.
@@ -622,10 +630,16 @@ fn a_documents_markdown_says_which_card_each_table_is_and_names_its_items() {
         written.contains("<!-- row adr_single_binary.why -->"),
         "{written}"
     );
-    assert!(written.contains("\n\n注文\n\n| 名前 |"), "{written}");
-    assert!(written.contains("\n\n返金\n\n"), "{written}");
     assert!(
-        written.contains("\n\n[Overview](Overview.md)\n"),
+        written.contains("<!-- row order -->\n注文\n\n| 名前 |"),
+        "{written}"
+    );
+    assert!(
+        written.contains("<!-- row refund -->\n返金\n\n"),
+        "{written}"
+    );
+    assert!(
+        written.contains("<!-- row overview -->\n[Overview](Overview.md)\n"),
         "{written}"
     );
     assert!(!written.contains("~~"), "{written}");

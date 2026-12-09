@@ -46,7 +46,10 @@ fn an_item_reads_as_its_part_of_the_documents_markdown() {
     let next = whole.find("## カード").unwrap();
     assert!(whole[..next].trim_end().ends_with(&item), "{item}");
     let (_, inner) = markdown(&core, "Docs:Spec.tables.more");
-    assert_eq!(inner, "### もっと\n<!-- row tables.more -->\n\n中の本文");
+    assert_eq!(
+        inner,
+        "### もっと\n<!-- row tables.more -->\n\n<!-- row tables.more.note -->\n中の本文"
+    );
     assert!(whole.contains(&inner));
 }
 

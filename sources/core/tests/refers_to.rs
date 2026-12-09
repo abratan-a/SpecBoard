@@ -1,5 +1,5 @@
 //! What a card points at, card by card: `card_read` and `card_list` with `ref_to` in
-//! `include` (or no `include`) answer `refersTo` — where each of its lines leaves (a field
+//! `include` (and `card_read` with no `include`) answer `refersTo` — where each of its lines leaves (a field
 //! by its path in the card, the head by `(card)`) and the cards they reach — the other side
 //! of `referencedBy`; every kind of line since the lines are connections. What was written
 //! through a card ghost is said as it was written. A ghost read itself has none. Over the
@@ -79,7 +79,11 @@ fn a_card_says_what_its_fields_point_at_with_or_without_the_fields() {
     );
     assert!(without.get("refersTo").is_none(), "{without}");
     // The other side: what the card it names says of it.
-    let customer = ok(&core, "card_read", json!({"target": "Schemas:Customer"}));
+    let customer = ok(
+        &core,
+        "card_read",
+        json!({"target": "Schemas:Customer", "value": {"include": ["ref_by"]}}),
+    );
     assert!(
         customer["referencedBy"]
             .as_array()
@@ -153,7 +157,11 @@ fn a_field_inside_one_and_one_through_a_ghost_are_said_as_written() {
         said.contains(&pair("buyer", &["Schemas/Ordering:Client"])),
         "{said:?}"
     );
-    let customer = ok(&core, "card_read", json!({"target": "Schemas:Customer"}));
+    let customer = ok(
+        &core,
+        "card_read",
+        json!({"target": "Schemas:Customer", "value": {"include": ["ref_by"]}}),
+    );
     let by = customer["referencedBy"].as_array().unwrap();
     assert!(
         by.contains(&json!("Schemas/Ordering:Order.buyer")),

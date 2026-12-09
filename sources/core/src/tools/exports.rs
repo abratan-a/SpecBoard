@@ -22,7 +22,7 @@ pub(crate) fn default_folders(
     project: &str,
 ) -> Result<HashMap<String, String>, String> {
     let mut stmt = conn
-        .prepare("SELECT export_id, folder FROM export_default_folders WHERE project_id = ?")
+        .prepare_cached("SELECT export_id, folder FROM export_default_folders WHERE project_id = ?")
         .map_err(db)?;
     stmt.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(db)?

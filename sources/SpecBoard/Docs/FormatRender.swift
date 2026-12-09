@@ -20,10 +20,12 @@ enum FormatRender {
             func walk(_ list: [FieldNode], _ trail: [String]) {
                 for field in list {
                     let path = trail + [PathText.quote(field.name)]
-                    var type = field.type.isRef
-                        ? (field.embeds.flatMap(directory.schema(id:)).map(name) ?? "ref")
-                        : field.type.rawValue
-                    if field.isArray { type += "[]" }
+                    // A union's every member, as the export's table says them.
+                    let shapes = field.type.isRef
+                        ? field.shapeIds.compactMap(directory.schema(id:)).map(name) : []
+                    var type = !field.type.isRef ? field.type.rawValue
+                        : shapes.isEmpty ? "ref" : shapes.joined(separator: " | ")
+                    if field.isArray { type = shapes.count > 1 ? "(\(type))[]" : type + "[]" }
                     if field.isNullable { type += " | null" }
                     cells.append([MarkdownRefs.code(path.joined(separator: ".")), type, field.isRequired ? required : "",
                                   text(field.label.isEmpty ? field.description
@@ -49,18 +51,29 @@ enum FormatRender {
             func walk(_ list: [FieldNode], _ trail: [String], _ values: [String: JSONValue]?, _ depth: Int) {
                 for field in list {
                     let value = values?[field.name]
-                    if !field.variants.isEmpty, value == nil { continue }
+                    // A branch's field where it is written; one its lines' `when` limits, in their
+                    // branches.
+                    if value == nil, !field.variants.isEmpty || !InstanceRows.inBranch(field, holder: values) { continue }
                     let path = trail + [PathText.quote(field.name)]
-                    let type = InstanceRows.badge(field, lookup: directory.schema(id:))
+                    let key = path.joined(separator: ".")
+                    // A union's value is said as the shape it is read by.
+                    let read = field.isArray ? nil
+                        : InstanceRows.member(field, at: key, reads: card.unionReads, lookup: directory.schema(id:))
+                    let type = InstanceRows.badge(field, lookup: directory.schema(id:), read: read)
                     // An array, element by element: its fields under each, a plain value on its
                     // row.
                     if field.isArray, let items = value?.arrayValue, !items.isEmpty, depth < 24 {
                         cells.append([MarkdownRefs.code(path.joined(separator: ".")), type, ""])
-                        let inner = InstanceRows.element(field, lookup: directory.schema(id:)).fields
-                        let kind = String(type.dropLast(2))
+                        let one = InstanceRows.element(field, lookup: directory.schema(id:))
                         for (i, item) in items.enumerated() {
                             var at = path
                             at[at.count - 1] += "[\(i)]"
+                            // Each element of a union's array is read by its own shape.
+                            let (inner, embedded) = field.union == nil ? one
+                                : InstanceRows.element(field, lookup: directory.schema(id:), at: at.joined(separator: "."),
+                                                       reads: card.unionReads)
+                            let kind = field.union == nil ? String(type.dropLast(2))
+                                : embedded.map(InstanceRows.named) ?? String(type.dropLast(2))
                             if !inner.isEmpty, item.asObject != nil {
                                 cells.append([MarkdownRefs.code(at.joined(separator: ".")), kind, ""])
                                 walk(inner, at, item.asObject, depth + 1)
@@ -70,7 +83,7 @@ enum FormatRender {
                         }
                         continue
                     }
-                    let inner = InstanceRows.inner(field, lookup: directory.schema(id:)).fields
+                    let inner = InstanceRows.inner(field, lookup: directory.schema(id:), at: key, reads: card.unionReads).fields
                     if !inner.isEmpty, value == nil || value?.asObject != nil, depth < 24 {
                         cells.append([MarkdownRefs.code(path.joined(separator: ".")), type, ""])
                         walk(inner, path, value?.asObject, depth + 1)

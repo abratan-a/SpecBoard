@@ -30,19 +30,35 @@ struct NoteEditor: View {
         note.kind == .custom ? note.kindDef?.badge ?? note.kindName : BuiltinWords.badge(note.kind.rawValue)
     }
 
-    @State private var writing = false
+    /// Its body being written (「編集」) rather than read: the model's, which the find bar and the menu read.
+    private var writing: Bool { model.writing == note.id }
     @State private var draft = ""
     /// The card `draft` was taken from: a draft is only ever saved back to it.
     @State private var draftOf: String?
     @State private var selection: TextSelection?
+    /// What the preview beside it shows of `draft`: the draft once typing stops.
+    @State private var preview = DraftPreview()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            freeText
+            if !compact, let compared = model.compared(note.id), let detail = model.detail {
+                // Compared with main, read only: what was added, changed and taken out marked in place.
+                CompareBand(model: model, card: note)
+                ComparedDocument(model: model, compared: compared,
+                                 refs: NoteEditor.refs(note, detail, model: model, outside: model.isBoardOpen ? model.outsideDetail : nil,
+                                                       open: onOpenPath))
+            } else {
+                freeText
+                    .overlay(alignment: .topTrailing) { FindBarView(model: model, card: note.id) }
+            }
         }
         .onDisappear { save() }
+        // Read again from elsewhere (a document opened from the nav panel's `text:`): what was written is saved.
+        .onChange(of: writing) { _, now in
+            if !now { save() }
+        }
     }
 
     // MARK: - Above
@@ -52,13 +68,15 @@ struct NoteEditor: View {
             EmptyView()
         } tools: {
             if writing, let detail = model.detail { pickers(detail) }
-            Picker("", selection: Binding.choice({ writing }, { $0 ? startWriting() : finishWriting() })) {
-                BarLabel(title: L10n[.CardEditor.modeView], systemImage: "eye").tag(false)
-                BarLabel(title: L10n[.Common.actionEdit], systemImage: "pencil").tag(true)
+            if compact || !model.isComparing(note.id) {
+                Picker("", selection: Binding.choice({ writing }, { $0 ? startWriting() : finishWriting() })) {
+                    BarLabel(title: L10n[.CardEditor.modeView], systemImage: "eye").tag(false)
+                    BarLabel(title: L10n[.Common.actionEdit], systemImage: "pencil").tag(true)
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                .disabled(!editable)
+                .help(L10n[.CardEditor.helpMode])
             }
-            .labelsHidden().pickerStyle(.segmented).fixedSize()
-            .disabled(!editable)
-            .help(L10n[.CardEditor.helpMode])
             if !compact {
                 // While the body is written, its connections are the body as written so far:
                 // it is saved only when it is read again.
@@ -83,10 +101,16 @@ struct NoteEditor: View {
                     .scrollContentBackground(.hidden)
                     .padding(12)
                     .frame(maxWidth: .infinity)
+                    // Written in from elsewhere too (the model's): the body as it is now is what is written.
+                    .onAppear {
+                        take()
+                        preview.show(draft)
+                    }
+                    .onChange(of: draft) { _, typed in preview.type(typed) }
                 Divider()
                 ScrollView {
-                    if let detail = model.detail, !draft.isEmpty {
-                        MarkdownView(text: draft, size: 13, refs: NoteEditor.refs(note, detail, outside: model.isBoardOpen ? model.outsideDetail : nil, open: onOpenPath))
+                    if let detail = model.detail, !preview.text.isEmpty {
+                        MarkdownView(text: preview.text, size: 13, refs: NoteEditor.refs(note, detail, model: model, outside: model.isBoardOpen ? model.outsideDetail : nil, open: onOpenPath))
                             .padding(.horizontal, 20).padding(.vertical, 16)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
@@ -104,7 +128,8 @@ struct NoteEditor: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let detail = model.detail {
             ScrollView {
-                MarkdownView(text: note.body, size: 13, refs: NoteEditor.refs(note, detail, outside: model.isBoardOpen ? model.outsideDetail : nil, open: onOpenPath))
+                MarkdownView(text: note.body, size: 13, refs: NoteEditor.refs(note, detail, model: model, outside: model.isBoardOpen ? model.outsideDetail : nil, open: onOpenPath),
+                             find: model.finds[note.id], found: { [model, id = note.id] in model.found(id, word: $0, count: $1, current: $2) })
                     .padding(.horizontal, 24).padding(.vertical, 16)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -131,20 +156,28 @@ struct NoteEditor: View {
     }
 
     private func startWriting() {
+        take()
+        model.writing = note.id
+    }
+
+    /// The body as it is now, to be written.
+    private func take() {
+        guard draftOf == nil else { return }
         draft = note.body
         draftOf = note.id
         selection = nil
-        writing = true
+        model.unsaved[note.id] = { save() }
     }
 
     private func finishWriting() {
         save()
-        writing = false
+        model.writing = nil
     }
 
     private func save() {
         guard let id = draftOf else { return }
         draftOf = nil
+        model.unsaved[id] = nil
         guard let current = model.schema(id), current.body != draft else { return }
         model.updateSchema(id, .init(body: draft))
     }
@@ -173,11 +206,18 @@ struct NoteEditor: View {
         selection = TextSelection(insertionPoint: end)
     }
 
-    /// `[[…]]`, `{{…}}` and `![[…]]` as the note reads them. `outside`: main's detail, for a card
+    /// `[[…]]`, `{{…}}` and `![[…]]` as the note reads them in `model`'s window: what it puts in and draws is
+    /// read in the tree that window has open, whatever other windows have. `outside`: main's detail, for a card
     /// of the board's (`AppModel.outsideDetail`) — a path in full naming one of
     /// main's places is found there, and opened in main.
-    static func refs(_ note: SchemaNode, _ detail: ProjectDetail, outside: ProjectDetail? = nil,
+    static func refs(_ note: SchemaNode, _ detail: ProjectDetail, model: AppModel, outside: ProjectDetail? = nil,
                      open: @escaping (String, String?) -> Void) -> MarkdownRefs {
+        let embeds: NoteEmbed.Source = { [weak model] project, path, option, section in
+            model?.embedDiagram(project, path, option, section) ?? .failure(NoteEmbed.Problem(why: L10n[.Docs.embedNoProject]))
+        }
+        let values: NoteValues.Source = { [weak model] project, paths, section in
+            model?.insertedValues(project, paths, section) ?? [:]
+        }
         let directory = detail.directory
         let base = directory.sectionId(of: note)
         let seen = NoteEmbed.view(detail, for: note)
@@ -189,11 +229,13 @@ struct NoteEditor: View {
         }
         return MarkdownRefs(
             exists: { resolved($0).ok },
-            values: { NoteValues.source?(detail.project.id, $0, base) ?? [:] },
+            values: { values(detail.project.id, $0, base) },
             open: { open($0, base) },
-            embed: { NoteEmbed.block($0, of: note, in: seen) },
+            embed: { NoteEmbed.block($0, of: note, in: seen, from: embeds) },
             // Why one is struck through, on the pointer: the sections that have the name,
             // and that a card ghost would let it be written by its name alone.
-            problem: { resolved($0).hint })
+            problem: { resolved($0).hint },
+            // All of it is read from the project as read, and from the note's place in it, in the screen's words.
+            stamp: "\(detail.stamp) \(outside?.stamp ?? 0) \(note.id) \(Language.current)")
     }
 }

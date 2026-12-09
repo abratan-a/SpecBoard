@@ -617,7 +617,9 @@ fn planned_left(tx: &Tx, scope: &Scope, work: &Work) -> Result<Vec<String>, Stri
     };
     let mut stmt = reader
         .conn
-        .prepare("SELECT id FROM card_docs WHERE project_id = ? AND branch_id = ? AND removed = 0")
+        .prepare_cached(
+            "SELECT id FROM card_docs WHERE project_id = ? AND branch_id = ? AND removed = 0",
+        )
         .map_err(crate::store::sql)?;
     let written: std::collections::HashSet<String> = stmt
         .query_map([scope.project.as_str(), branch.as_str()], |r| r.get(0))
@@ -649,7 +651,7 @@ pub(crate) fn aside_of(
 ) -> Result<Option<String>, String> {
     let mut stmt = reader
         .conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, name FROM branches WHERE project_id = ? AND name LIKE '~aside-%' ORDER BY archived_at DESC",
         )
         .map_err(crate::store::sql)?;

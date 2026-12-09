@@ -160,7 +160,7 @@ impl Projection {
     ];
 
     /// What a card holds itself, without where it sits, what points back at it or where it is
-    /// written out: a list's parts when none are named, the rest left to be asked for.
+    /// written out: a card read's parts when none are named, the rest left to be asked for.
     pub const OWN: [&'static str; 8] = [
         "fields",
         "descriptions",
@@ -278,6 +278,24 @@ impl Seen {
         }
         if let Some(fixed) = field.fixed() {
             out.insert("const".into(), sorted(fixed));
+        }
+        if let Some(default) = &field.default_value {
+            out.insert("default".into(), sorted(default));
+        }
+        for (key, given) in [("minimum", &field.minimum), ("maximum", &field.maximum)] {
+            if let Some(v) = given {
+                out.insert(key.into(), v.clone());
+            }
+        }
+        for (key, given) in [
+            ("minLength", field.min_length),
+            ("maxLength", field.max_length),
+            ("minItems", field.min_items),
+            ("maxItems", field.max_items),
+        ] {
+            if let Some(v) = given {
+                out.insert(key.into(), v.into());
+            }
         }
         if field.is_array {
             out.insert("array".into(), true.into());
@@ -503,6 +521,12 @@ impl Seen {
         if let Some(face) = &card.face {
             out.insert("face".into(), face.clone());
         }
+        if !card.indexes.is_empty() {
+            out.insert(
+                "indexes".into(),
+                crate::model::Index::list_json(&card.indexes),
+            );
+        }
         // In the kinds' form, an open enum reads as it is written: `open`.
         if card.enum_open {
             out.insert("open".into(), true.into());
@@ -630,6 +654,21 @@ impl Seen {
                     "strayFields".into(),
                     Value::Object(strays.into_iter().collect()),
                 );
+            }
+        } else if !fields && matches!(card.kind.as_str(), "goal" | "task") {
+            // Where a goal or a task stands, as a list of them is read to pick one: its values
+            // but its body, and how far it is done.
+            if let Some(form) = &card.form {
+                for (k, v) in self.form_wire(card, form) {
+                    if k != "body" {
+                        out.insert(k, v);
+                    }
+                }
+            }
+            if let Some(progress) = super::board::progress(self, card)
+                && progress["of"] != 0
+            {
+                out.insert("progress".into(), progress);
             }
         } else if fields && crate::kinds::inner_only(&card.kind) {
             // A node's fields and rows are its kind's, written above.
@@ -1216,7 +1255,8 @@ impl Seen {
             format!("{}.{}", project.full(card), names.join(".")).into(),
         );
         if let Some(shape) = super::instances::shape(&project, card)
-            && let Ok(fields) = super::instances::field_at(&project, shape, names)
+            && let Ok(fields) =
+                super::instances::field_at(&project, shape, names, card.instance_data())
             && let Some(field) = fields.last()
         {
             // An element picked: its own type (`Port`, not `Port[]`).

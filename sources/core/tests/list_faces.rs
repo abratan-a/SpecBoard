@@ -247,7 +247,14 @@ fn a_data_card_of_a_list_face_is_drawn_a_row_an_element_folded() {
     );
     assert_eq!(list["rows"][2]["mark"], "hollow");
     // As tall as three rows, the height an enum of three values has; without a face, its tree.
-    let height = |path: &str| ok(&core, "card_read", json!({"target": path}))["size"]["h"].clone();
+    let height = |path: &str| {
+        ok(
+            &core,
+            "card_read",
+            json!({"target": path, "value": {"include": ["at"]}}),
+        )["size"]["h"]
+            .clone()
+    };
     ok(
         &core,
         "card_create",

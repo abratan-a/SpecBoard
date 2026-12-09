@@ -14,9 +14,6 @@ import WebKit
 @MainActor
 enum WindowCapture {
 
-    /// Registered by the canvas when it is made. Weak, so a closed window lets go.
-    static weak var canvas: CardCanvasView?
-
     enum Target: String, CaseIterable {
         /// The whole window: navigation pane, bars, and what is open.
         case window
@@ -39,8 +36,10 @@ enum WindowCapture {
         var frame: CGRect
     }
 
-    /// `pages`: pictures of the WebKit pages to lay over the window (`pages(in:)`).
-    static func capture(_ target: Target, maxSize: Int = defaultMaxSize, pages: [Page] = []) throws -> Picture {
+    /// `pages`: pictures of the WebKit pages to lay over the window (`pages(in:)`). `canvas`: the window's diagram;
+    /// `window`: the window, when the canvas is in none.
+    static func capture(_ target: Target, maxSize: Int = defaultMaxSize, pages: [Page] = [],
+                        canvas: CardCanvasView?, window given: NSWindow?) throws -> Picture {
         let image: CGImage
         switch target {
         case .graph:
@@ -50,7 +49,7 @@ enum WindowCapture {
             }
             image = shot
         case .window:
-            guard let window = mainWindow, let view = window.contentView,
+            guard let window = pictured(of: canvas, else: given), let view = window.contentView,
                   let shot = render(view, pages: pages) else {
                 throw MCPError(.AppControl.errorNoAppWindow)
             }
@@ -59,8 +58,16 @@ enum WindowCapture {
         return try encode(scaled(image, maxSize: maxSize))
     }
 
-    /// The window's content view, for `pages(in:)`.
-    static var contentView: NSView? { mainWindow?.contentView }
+    /// Waits until the canvas's lines have their ways, while a search apart from the main thread is finding them
+    /// (`CardCanvasView.searchingApart`), `patience` at most: a picture does not show a diagram whose lines are
+    /// still waiting for theirs.
+    static func linesFound(on canvas: CardCanvasView?, patience: Duration = .seconds(5)) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + patience
+        while canvas?.searchingApart == true, clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
 
     /// Each WebKit page on screen, pictured once it has drawn — its diagrams too —
     /// waiting `patience` at most, and only the part of it that is in view.
@@ -103,13 +110,13 @@ enum WindowCapture {
         return out
     }
 
-    private static var mainWindow: NSWindow? {
-        canvas?.window ?? NSApp.windows.first {
-            $0.isVisible && !($0 is NSPanel) && $0.contentView != nil && $0.level == .normal
-        }
+    /// The window pictured: the one the canvas is in, else the one given. None when the window called has neither
+    /// yet: another window's picture would be said to be its own.
+    static func pictured(of canvas: CardCanvasView?, else given: NSWindow?) -> NSWindow? {
+        canvas?.window ?? given
     }
 
-    /// The window's views over the window's own background, with the canvas drawn
+    /// The window's views over the window's own background, with each canvas in it drawn
     /// over its frame afterwards.
     ///
     /// Both are things `cacheDisplay` leaves out. The background belongs to the window,
@@ -140,12 +147,17 @@ enum WindowCapture {
             ctx.draw(image, in: CGRect(x: frame.minX * scale, y: frame.minY * scale,
                                        width: frame.width * scale, height: frame.height * scale))
         }
-        if let canvas, canvas.window === view.window, !canvas.isHiddenOrHasHiddenAncestor,
-           let shot = canvas.snapshot() {
-            place(shot, at: canvas.convert(canvas.bounds, to: view))
+        for canvas in canvases(in: view) where !canvas.isHiddenOrHasHiddenAncestor {
+            if let shot = canvas.snapshot() { place(shot, at: canvas.convert(canvas.bounds, to: view)) }
         }
         for page in pages { place(page.image, at: page.frame) }
         return ctx.makeImage() ?? base
+    }
+
+    /// The diagrams under `view`.
+    private static func canvases(in view: NSView) -> [CardCanvasView] {
+        if let canvas = view as? CardCanvasView { return [canvas] }
+        return view.subviews.flatMap(canvases(in:))
     }
 
     /// Longest side no more than `maxSize`: a picture is read as tokens, and past a

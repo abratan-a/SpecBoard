@@ -43,6 +43,7 @@ pub(crate) mod frames;
 mod ghosts;
 pub(crate) mod grid;
 mod groups;
+mod held;
 pub(crate) mod images;
 mod impact;
 mod in_part;
@@ -76,9 +77,10 @@ pub(crate) mod tables;
 mod tags;
 mod texts;
 pub(crate) mod tidy;
+pub(crate) mod unions;
 mod update;
 mod views;
-pub(crate) use views::connections_json;
+pub(crate) use views::{HEAD, connections_json};
 pub(crate) mod walk;
 pub(crate) mod workdirs;
 mod writes;
@@ -210,7 +212,7 @@ fn gone_of(
     let names = crate::export::Project::new(detail);
     let mut kept = reader
         .conn
-        .prepare(
+        .prepare_cached(
             "SELECT COALESCE(CASE WHEN removed = 0 THEN doc END, base) FROM card_docs \
              WHERE project_id = ? AND id = ? AND COALESCE(CASE WHEN removed = 0 THEN doc END, base) IS NOT NULL \
              ORDER BY removed, branch_id <> '' LIMIT 1",
@@ -218,7 +220,7 @@ fn gone_of(
         .map_err(crate::store::sql)?;
     let mut history = reader
         .conn
-        .prepare(
+        .prepare_cached(
             "SELECT r.before FROM commit_rows r JOIN commits c ON c.id = r.commit_id \
              WHERE c.project_id = ? AND r.tbl = 'card_docs' AND r.row_id = ? AND r.before IS NOT NULL \
              ORDER BY c.at DESC, c.seq DESC LIMIT 1",
@@ -388,17 +390,23 @@ impl Seen {
         let tree = (!named.tree.is_empty()).then_some(named.tree.as_str());
         let whole = crate::workdir::whole();
         // With the working directories whole, it is this call's alone; else the one kept.
-        let crate::detail::Tree { raw, docs } = if whole {
+        let crate::detail::Tree { raw, docs, typed } = if whole {
             let crate::detail::Kept { raw, made, .. } =
                 crate::detail::read_kept_as(&store.reader(), &summary.id, tree, true)?;
             crate::detail::Tree {
                 raw: std::sync::Arc::new(raw),
                 docs: std::sync::Arc::new(made.cards.into_iter().map(|i| (i.id, i.doc)).collect()),
+                typed: std::sync::Arc::default(),
             }
         } else {
             crate::detail::tree(&store.reader(), &summary.id, tree)?
         };
-        let detail = crate::model::typed(&raw)?;
+        // Typed once for the tree kept (`detail::Tree::typed`).
+        let detail = match typed.get_or_init(|| crate::model::typed(&raw).map(std::sync::Arc::new))
+        {
+            Ok(detail) => (**detail).clone(),
+            Err(e) => return Err(e.clone()),
+        };
         let exports = store.exports(&summary.id)?;
         let outside = outside_of(&store.reader(), &summary.id, tree)?;
         let files = files_of(&store.reader(), &summary.id, &raw, whole)?;
@@ -477,7 +485,7 @@ impl Seen {
         let typed = |d: &crate::model::Detail| {
             let mut d = d.clone();
             for c in d.schemas.iter_mut().chain(d.inner.iter_mut()) {
-                std::rc::Rc::make_mut(c).item_places.clear();
+                std::sync::Arc::make_mut(c).item_places.clear();
             }
             format!("{d:?}")
         };
@@ -933,7 +941,7 @@ pub(crate) fn slashed(items: Vec<crate::text::Keyed>) -> crate::text::Keyed {
 /// says how many cards one has (`ProjectCounts`).
 pub(crate) fn projects_in(conn: &rusqlite::Connection) -> Result<Vec<ProjectSummary>, String> {
     let mut stmt = conn
-        .prepare("SELECT id, name, slug, description, updated_at, archived_at FROM projects ORDER BY name ASC")
+        .prepare_cached("SELECT id, name, slug, description, updated_at, archived_at FROM projects ORDER BY name ASC")
         .map_err(crate::store::sql)?;
     stmt.query_map([], |r| {
         Ok(ProjectSummary {
@@ -1073,7 +1081,7 @@ pub(crate) fn branches(
     project: &str,
 ) -> Result<Vec<(String, String)>, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, name FROM branches WHERE project_id = ? AND name NOT LIKE '~%' ORDER BY sort_order, created_at, name",
         )
         .map_err(crate::store::sql)?;

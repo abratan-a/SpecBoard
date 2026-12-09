@@ -91,6 +91,60 @@
         }
       }
     },
+    "badge.default" : {
+      "comment" : "Badge on a field's row in the card editor: the field's default value; the argument is it as JSON.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Default %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "既定値 %@"
+          }
+        }
+      }
+    },
+    "badge.items" : {
+      "comment" : "Badge on a field's row in the card editor: how many elements its array may have; the argument is the range, like 1–10 or ≥1.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ items"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 個"
+          }
+        }
+      }
+    },
+    "badge.length" : {
+      "comment" : "Badge on a field's row in the card editor: how long its text may be; the argument is the range, like 1–253 or ≤253.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Length %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "長さ %@"
+          }
+        }
+      }
+    },
     "branch.madeHere" : {
       "comment" : "Note in the history window about a card made in the branch.",
       "extractionState" : "manual",
@@ -285,6 +339,294 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "開いているバージョン"
+          }
+        }
+      }
+    },
+    "compare.addedLine" : {
+      "comment" : "Tooltip of an added line in the property panel while the card is compared.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Added in this branch"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この branch で足した線"
+          }
+        }
+      }
+    },
+    "compare.bandCopied" : {
+      "comment" : "The band under a card editor's bar while the card is compared, in a branch.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comparing with main when this branch copied it"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "branch がコピーしたときの main と比べています"
+          }
+        }
+      }
+    },
+    "compare.bandMain" : {
+      "comment" : "The band under a card editor's bar while the card is compared, in what a merge would leave.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comparing with main"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "main と比べています"
+          }
+        }
+      }
+    },
+    "compare.button" : {
+      "comment" : "Button of a card editor's bar that shows the card compared with main; the argument is how many places the branch changed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "± Changes %lld"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "± 変更 %lld"
+          }
+        }
+      }
+    },
+    "compare.changes" : {
+      "comment" : "Group at the top of the property panel listing what changed in a compared table or a card of the project's own kind.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changes"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更"
+          }
+        }
+      }
+    },
+    "compare.help" : {
+      "comment" : "Tooltip of the compare button in a card editor's bar.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compare this card with main as this branch copied it (read only). Press again to go back."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このカードを、branch がコピーしたときの main と比べる（読み取り専用）。もう一度押すと元に戻る"
+          }
+        }
+      }
+    },
+    "compare.lines" : {
+      "comment" : "The word before how many lines were added and removed, in the compare band.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "lines"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "線"
+          }
+        }
+      }
+    },
+    "compare.mainChanged" : {
+      "comment" : "Orange line under the compare band when main changed the card after the branch copied it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "main has also changed this card since this branch copied it"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "branch がコピーしたあと、main もこのカードを変えています"
+          }
+        }
+      }
+    },
+    "compare.mergeMain" : {
+      "comment" : "Button under the compare band that opens the merge window from main into the branch.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Merge main in…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "main をマージ…"
+          }
+        }
+      }
+    },
+    "compare.next" : {
+      "comment" : "Tooltip of the compare band's down arrow.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next change"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次の変更"
+          }
+        }
+      }
+    },
+    "compare.previous" : {
+      "comment" : "Tooltip of the compare band's up arrow.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Previous change"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前の変更"
+          }
+        }
+      }
+    },
+    "compare.removedLine" : {
+      "comment" : "Tooltip of a removed line in the property panel while the card is compared.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Removed in this branch"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この branch で外した線"
+          }
+        }
+      }
+    },
+    "compare.sideBranch" : {
+      "comment" : "Heading of the right page when an html or svg card is compared in a branch.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "branch"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "branch"
+          }
+        }
+      }
+    },
+    "compare.sideMerged" : {
+      "comment" : "Heading of the right page when an html or svg card is compared in what a merge would leave.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After the merge"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "merge したあと"
+          }
+        }
+      }
+    },
+    "compare.was" : {
+      "comment" : "Under a changed value in the property panel while the card is compared: main's value; the argument is it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "main: %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "main: %@"
+          }
+        }
+      }
+    },
+    "compare.word" : {
+      "comment" : "The compare button's words in the menu of a narrow card editor's bar.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "± Changes"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "± 変更"
           }
         }
       }
@@ -613,6 +955,24 @@
         }
       }
     },
+    "field.embedsWhen" : {
+      "comment" : "Under the type of a field of several shapes: which shape it is for a value of its card's discriminator. Arguments: the discriminator, its value, the shape's name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%3$@ when %1$@ is %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ が %2$@ のとき %3$@"
+          }
+        }
+      }
+    },
     "field.objectNested" : {
       "comment" : "Choice of field type for a nested object.",
       "extractionState" : "manual",
@@ -861,6 +1221,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "プロジェクトの種類（プロジェクト設定の「種類」のタブ）。%@"
+          }
+        }
+      }
+    },
+    "help.default" : {
+      "comment" : "Help of the default row in the properties panel of a field.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Default. The value when none is written. A number, true or a list as JSON, a text as it is. Not together with const. Empty clears it."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "既定値。値が書かれていないときの値。数・true・配列は JSON で、文字はそのまま書く。const とは一緒に書けない。空にすると外す"
           }
         }
       }
@@ -1167,6 +1545,114 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "カーソルの所に [[パス]] を入れます。表示でリンクになります"
+          }
+        }
+      }
+    },
+    "help.maxItems" : {
+      "comment" : "Help of the maxItems row in the properties panel of a field.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The most elements of the list. Empty clears it."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配列の要素の数の上限。空にすると外す"
+          }
+        }
+      }
+    },
+    "help.maxLength" : {
+      "comment" : "Help of the maxLength row in the properties panel of a field.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The most characters; for a list, each element's. Empty clears it."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "字数の上限。配列は要素ごと。空にすると外す"
+          }
+        }
+      }
+    },
+    "help.maximum" : {
+      "comment" : "Help of the maximum row in the properties panel of a field.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The highest value (inclusive); for a list, each element's. Empty clears it."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "値の上限（含む）。配列は要素ごと。空にすると外す"
+          }
+        }
+      }
+    },
+    "help.minItems" : {
+      "comment" : "Help of the minItems row in the properties panel of a field.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The fewest elements of the list. Empty clears it."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配列の要素の数の下限。空にすると外す"
+          }
+        }
+      }
+    },
+    "help.minLength" : {
+      "comment" : "Help of the minLength row in the properties panel of a field.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The fewest characters; for a list, each element's. Empty clears it."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "字数の下限。配列は要素ごと。空にすると外す"
+          }
+        }
+      }
+    },
+    "help.minimum" : {
+      "comment" : "Help of the minimum row in the properties panel of a field.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The lowest value (inclusive); for a list, each element's. Empty clears it."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "値の下限（含む）。配列は要素ごと。空にすると外す"
           }
         }
       }
@@ -1563,6 +2049,60 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "見つからない"
+          }
+        }
+      }
+    },
+    "index.add" : {
+      "comment" : "The pull-down under an entity's indexes that adds one: a menu of the card's fields.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add index"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インデックスを足す"
+          }
+        }
+      }
+    },
+    "index.addField" : {
+      "comment" : "An index row's pull-down of the card's fields not in it yet.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add field"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フィールドを足す"
+          }
+        }
+      }
+    },
+    "index.fieldHelp" : {
+      "comment" : "Help on a field's name in an index row: pressing it takes it out.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click to take it out of this index"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "押すと、このインデックスから外す"
           }
         }
       }
@@ -2103,6 +2643,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "カードゴースト %@ を付け替える"
+          }
+        }
+      }
+    },
+    "rule.add" : {
+      "comment" : "The pull-down under a panel's rules that adds one: a menu of the kinds.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add rule"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ルールを足す"
+          }
+        }
+      }
+    },
+    "rule.addKey" : {
+      "comment" : "A rule box's pull-down of the keys its kind may also take.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add key"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キーを足す"
           }
         }
       }

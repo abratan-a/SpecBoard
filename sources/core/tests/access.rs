@@ -771,6 +771,29 @@ fn a_key_is_said_once_kept_as_its_digest_and_noted_when_used() {
 }
 
 #[test]
+fn a_read_with_a_key_leaves_the_store_as_it_was() {
+    let w = world();
+    let watch = rusqlite::Connection::open(w.core.place()).unwrap();
+    let version = || -> i64 {
+        watch
+            .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = version();
+    ok(&w.core, &w.key.1, "project_list", json!({}));
+    assert_eq!(version(), before, "読むだけの要求でストアが書き換わった");
+    let keys = op(&w.core, json!({"op": "access_keys"}))["result"]["keys"].clone();
+    let mine = keys
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["name"] == "自分の開発")
+        .unwrap()
+        .clone();
+    assert!(mine["usedAt"].is_string(), "{mine}");
+}
+
+#[test]
 fn the_window_names_revokes_and_gives_projects_to_keys() {
     let w = world();
     let call = |request: Value| op(&w.core, request);
@@ -895,4 +918,37 @@ fn a_project_file_read_in_its_place_keeps_its_keys_and_being_public() {
     );
     assert!(copy.get("error").is_none(), "{copy}");
     assert!(!listed(&ok(&w.core, &w.key.1, "project_list", json!({}))).contains_key("写し"));
+}
+
+#[test]
+fn a_key_revoked_or_changed_after_its_head_is_looked_up_again_for_its_body() {
+    let w = world();
+    let head = |value: &str| {
+        let headers = bearer(value);
+        assert!(w.core.knows_key(headers.as_object().unwrap()).unwrap());
+    };
+    // The head read with project_create allowed; the body comes after it is denied.
+    head(&w.key.1);
+    permit(&w, json!({"project_create": "deny"}));
+    let (refused, said) = tool(
+        &w.core,
+        &w.key.1,
+        "project_create",
+        json!({"project": "あとから"}),
+    );
+    assert!(refused, "{said}");
+    let names: Vec<String> = op(&w.core, json!({"op": "projects"}))["result"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!names.iter().any(|n| n == "あとから"), "{names:?}");
+    // The head read while the key was the store's; the body comes after it is revoked.
+    head(&w.key.1);
+    op(&w.core, json!({"op": "access_key_revoke", "key": w.key.0}));
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let reply = mcp(&w.core, message, bearer(&w.key.1));
+    assert_eq!(reply["status"], 401, "{reply}");
+    assert!(reply.to_string().contains(KEY_UNUSABLE), "{reply}");
 }

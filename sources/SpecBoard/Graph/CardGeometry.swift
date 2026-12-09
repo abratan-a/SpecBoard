@@ -56,6 +56,9 @@ struct CardRow: Identifiable, Hashable {
     /// Set when the row comes from a reused value type rather than the card's own
     /// fields — `Address` inlined into `Customer.shipping_address`, say.
     var fromType: String?
+    /// A union field's row heading one of its members (`specboard://SpecBoard/Docs/Design:CardKinds`
+    /// 「形どうしの和」): the member's name; the member's fields are the rows under it.
+    var member: String? = nil
     /// The name of what a `ref` row points at, resolved while the lookup is at hand.
     /// The renderer has no way to resolve an id, and needs the name for a target
     /// that has no card to draw a line to.
@@ -92,6 +95,8 @@ struct CardRow: Identifiable, Hashable {
     var symbol: CodeSymbol? = nil
     /// A data card's row drawn by its shape's list face: an element's, or a line its fold opens to (`ListFaceRows`).
     var listed: ListedRow? = nil
+    /// What the open branch did to the row (`FaceMarks`): a bar at its left; a row it took out is said at the card's end.
+    var change: ComparePart.Change? = nil
 
     var id: String { path }
 
@@ -213,6 +218,8 @@ extension SchemaNode {
 ///
 /// `tree`: the tree the card is in (`main`, a branch's name) — the paths its rows
 /// show are without it, as the tree being looked at (`specboard://SpecBoard/Docs/Design:DesignSections` §8).
+/// `form.marks`: what the open branch did to its rows — each row it changed or added says so (`CardRow.change`),
+/// and each it took out is a row of its own at the end, `− name`.
 func cardRows(
     _ schema: SchemaNode,
     lookup: SchemaLookup? = nil,
@@ -221,6 +228,30 @@ func cardRows(
     folded: Set<String> = [],
     tree: String? = nil,
     form: CardForm = CardForm()
+) -> CardContent {
+    let content = unmarkedRows(schema, lookup: lookup, inlineReuse: inlineReuse, from: from, folded: folded,
+                               tree: tree, form: form)
+    guard !form.marks.isEmpty, !content.document else { return content }
+    var all = content.all.map { row in
+        var row = row
+        row.change = form.marks.rows[row.path]
+        return row
+    }
+    all += form.marks.removed.map { path in
+        CardRow(path: FaceMarks.removedRow + path, depth: 0, field: nil, value: nil, fromType: nil,
+                step: StepRow(label: "", text: "− \(path)", detail: nil), change: .remove)
+    }
+    return cardWindow(all, from: from, height: form.drawnHeight)
+}
+
+private func unmarkedRows(
+    _ schema: SchemaNode,
+    lookup: SchemaLookup?,
+    inlineReuse: Bool,
+    from: Int,
+    folded: Set<String>,
+    tree: String?,
+    form: CardForm
 ) -> CardContent {
     var all: [CardRow] = []
     func window(_ rows: [CardRow], from: Int) -> CardContent {
@@ -461,44 +492,65 @@ func cardRows(
     }
 
     /// `seen` guards against a value type that contains itself, directly or not.
+    // `shaped`: the place `prefix` is as a shape's path names it, inside a union's member (the heading's
+    // `payment|CardPayment` is `payment`); a line landing there arrives at the first member's row.
     func emit(
         _ fields: [FieldNode], _ depth: Int, _ prefix: String,
-        _ fromType: String?, _ seen: Set<String>
+        _ fromType: String?, _ seen: Set<String>, _ shaped: String? = nil
     ) {
         for field in fields {
             let path = prefix.isEmpty ? PathText.quote(field.name) : PathText.member(prefix, field.name)
+            let alias = shaped.map { PathText.member($0, field.name) }
             let target = field.type.isRef ? field.embeds.flatMap { lookup?($0) } : nil
+            // A union's members (`specboard://SpecBoard/Docs/Design:CardKinds`「形どうしの和」): its row names
+            // them all, and its value members unfold under it, a heading each, as one value would; its
+            // entity members get a line each.
+            let members = field.type.isRef && field.union != nil ? field.shapeIds.compactMap { lookup?($0) } : nil
+            let unionInlined: [SchemaNode] = {
+                guard let members, field.children.isEmpty, inlineReuse, lookup != nil,
+                      depth + 2 < CardGeometry.maxInlineDepth else { return [] }
+                return members.filter { $0.kind == .value && !$0.fields.isEmpty && !seen.contains($0.id) }
+            }()
             // What lies under this row, worked out before it is drawn so the row can
             // carry a disclosure mark. Value objects unfold to their fields and enums
             // to their values; an entity kept inside another is a real containment
             // worth a line.
             let inlined: SchemaNode? = {
-                guard field.children.isEmpty, inlineReuse, lookup != nil, let target,
+                guard members == nil, field.children.isEmpty, inlineReuse, lookup != nil, let target,
                       target.kind == .value && !target.fields.isEmpty
                         || target.kind == .enum && !target.values.isEmpty,
                       !seen.contains(target.id),
                       depth + 1 < CardGeometry.maxInlineDepth else { return nil }
                 return target
             }()
-            let expandable = !field.children.isEmpty || inlined != nil
+            let unfolds = inlined != nil || !unionInlined.isEmpty
+            let expandable = !field.children.isEmpty || unfolds
             let isFolded = expandable && folded.contains(path)
 
             all.append(CardRow(path: path, depth: depth, field: field,
                                value: nil, fromType: fromType,
-                               refTargetName: target?.name,
+                               refTargetName: members.map { $0.map(\.name).joined(separator: " | ") } ?? target?.name,
                                expandable: expandable, folded: isFolded,
-                               unfoldsType: inlined != nil))
+                               unfoldsType: unfolds, stands: alias.map { [$0] } ?? []))
 
             guard !isFolded else { continue }
-            if !field.children.isEmpty {
-                emit(field.children, depth + 1, path, fromType, seen)
+            if !unionInlined.isEmpty {
+                for member in unionInlined {
+                    // Its own row's path, apart from a field's: `payment|CardPayment`.
+                    let head = "\(path)|\(PathText.quote(member.name))"
+                    all.append(CardRow(path: head, depth: depth + 1, field: nil, value: nil, fromType: nil,
+                                       member: member.name))
+                    emit(member.fields, depth + 2, head, member.name, seen.union([member.id]), alias ?? path)
+                }
+            } else if !field.children.isEmpty {
+                emit(field.children, depth + 1, path, fromType, seen, alias)
             } else if let inlined, inlined.kind == .enum {
                 for value in inlined.values {
                     all.append(CardRow(path: PathText.member(path, value.value), depth: depth + 1, field: nil,
                                        value: value, fromType: inlined.name))
                 }
             } else if let inlined {
-                emit(inlined.fields, depth + 1, path, inlined.name, seen.union([inlined.id]))
+                emit(inlined.fields, depth + 1, path, inlined.name, seen.union([inlined.id]), alias)
             }
         }
     }
@@ -548,14 +600,32 @@ struct CardForm: Equatable {
     /// a row and its half rows need (`drawnHeight`). A note draws its lines as rows, so it is not one: a note too
     /// short for a line and its half rows would draw them past its edge.
     var exactHeight = false
+    /// The rows of fields a document drawn under them has above it (a face's `top` with its Markdown under them):
+    /// drawn whole, with no window or half rows, so its height never cuts them.
+    var fieldsAbove = 0
+    /// What the open branch did to its rows, marked on them (`FaceMarks`).
+    var marks = FaceMarks()
 
     /// How tall it is drawn when it has a size of its own: the height set, but a card whose rows scroll inside it
     /// never shorter than `CardGeometry.leastGridRows` — a row, and the half rows that say how many rows are out of
-    /// sight and where the lines to those rows land, stay inside it. The size kept is the one set.
+    /// sight and where the lines to those rows land, stay inside it — and a document under fields never shorter
+    /// than its fields and the strip under them need (`leastHeight(underFields:)`), the page taking what is left
+    /// under them. The size kept is the one set.
     var drawnHeight: CGFloat? {
         guard let size else { return nil }
-        guard !document, !exactHeight else { return size.height }
+        guard !exactHeight else { return size.height }
+        guard !document else { return max(size.height, Self.leastHeight(underFields: fieldsAbove)) }
         return max(size.height, CGFloat(CardGeometry.leastGridRows) * CGFloat(Grid.unitHeight))
+    }
+
+    /// The least height of a card drawing its document under `fields` rows of fields: its border, header, padding
+    /// and the rows whole in cells of the grid, and a cell under them for the strip saying the page goes on, which
+    /// is drawn below the fields (`CardRenderer.moreStripTop`); none for no fields.
+    static func leastHeight(underFields fields: Int) -> CGFloat {
+        guard fields > 0 else { return 0 }
+        let points = CardGeometry.cardBorder * 2 + CardGeometry.headerHeight + CardGeometry.listPadding
+            + CGFloat(fields) * CardGeometry.rowHeight
+        return CGFloat(Grid.rows(forHeight: Double(points)) + 1) * CGFloat(Grid.unitHeight)
     }
 
     /// What a custom card's row is pressed as.
@@ -640,7 +710,11 @@ enum SpecRows {
 
     /// How many lines to a test check the scenario `name`: its own, and the card's head's, which cover every one.
     static func tests(_ schema: SchemaNode, _ name: String) -> Int {
-        schema.connections.filter { $0.line == Line.testedBy && ($0.from == name || $0.from.isEmpty) }.count
+        schema.connections.filter { line in
+            // `from` names the scenario as a path writes it: quoted where the name holds a separator.
+            line.line == Line.testedBy
+                && (line.from.isEmpty || (PathText.dots(line.from).count == 1 && PathText.unquote(line.from) == name))
+        }.count
     }
 
     /// What a scenario's row says of its tests.
@@ -715,8 +789,9 @@ func cardForm(_ schema: SchemaNode, settings: LayoutSettings, cardWidth: CGFloat
     if let face = schema.face {
         let document = schema.facePage != nil || (face.markdown != nil && (schema.faceDrawsMarkdown || own?.h != nil))
         if let width, let h = own?.h {
+            let fields = document && schema.facePage == nil && schema.kind != .frame ? face.top.count : 0
             return CardForm(size: CGSize(width: width, height: CGFloat(h) * down), document: document,
-                            exactHeight: schema.kind == .frame)
+                            exactHeight: schema.kind == .frame, fieldsAbove: fields)
         }
         // A frame is the box another screen is put into: as big as the core places it.
         if schema.kind == .frame {

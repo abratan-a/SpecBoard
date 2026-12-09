@@ -986,19 +986,55 @@
       }
     },
     "search.placeholder" : {
-      "comment" : "Placeholder of the navigator search field; kind: and tag: are search keywords.",
+      "comment" : "Placeholder of the navigator search field; kind:, tag: and text: are search keywords.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Name or tag (kind:flow tag:pay)"
+            "value" : "Name or tag (kind:flow tag:pay text:word)"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名前・表示名・タグ（kind:flow tag:決済）"
+            "value" : "名前・表示名・タグ（kind:flow tag:決済 text:言葉）"
+          }
+        }
+      }
+    },
+    "search.searchingText" : {
+      "comment" : "Said under the search box while text: is being searched.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Searching…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "探しています…"
+          }
+        }
+      }
+    },
+    "search.text" : {
+      "comment" : "Heading of text: among the search box suggestions.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Text"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "テキスト"
           }
         }
       }
@@ -1197,6 +1233,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "タググループ: %@"
+          }
+        }
+      }
+    },
+    "suggest.text" : {
+      "comment" : "Help on text: in the search box suggestions.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search the words inside cards"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "カードの中身の言葉で探す"
           }
         }
       }

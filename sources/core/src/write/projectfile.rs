@@ -130,7 +130,9 @@ pub(crate) fn free_slug(
     name: &str,
     keeping: Option<&str>,
 ) -> Result<String, String> {
-    let mut stmt = conn.prepare("SELECT slug FROM projects").map_err(db)?;
+    let mut stmt = conn
+        .prepare_cached("SELECT slug FROM projects")
+        .map_err(db)?;
     let taken: std::collections::HashSet<String> = stmt
         .query_map([], |r| r.get(0))
         .map_err(db)?
@@ -513,7 +515,9 @@ impl Tx<'_> {
         let mut folders = Vec::new();
         {
             let mut stmt = conn
-                .prepare("SELECT dir_id, folder FROM export_dir_folders WHERE project_id = ?")
+                .prepare_cached(
+                    "SELECT dir_id, folder FROM export_dir_folders WHERE project_id = ?",
+                )
                 .map_err(db)?;
             let rows = stmt
                 .query_map([project], |r| {
@@ -527,7 +531,7 @@ impl Tx<'_> {
         let mut defaults = Vec::new();
         {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT export_id, folder FROM export_default_folders WHERE project_id = ?",
                 )
                 .map_err(db)?;

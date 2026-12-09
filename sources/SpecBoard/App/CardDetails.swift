@@ -33,6 +33,18 @@ struct CardDetails: View {
     var writing: String? = nil
     /// Jump to another schema. References are the main way to move around a project.
     var onNavigate: (String) -> Void
+    @Environment(\.compareShown) private var compareShown
+    @Environment(\.compareLitRow) private var compareLitRow
+    @Environment(\.comparedCard) private var comparedCard
+    @Environment(\.comparedField) private var comparedField
+
+    /// A group's values marked while the card is compared (the field's, when a field is shown); nil where the
+    /// group did not change or the card is not compared.
+    private func compared(_ name: String) -> [CardCompare.Entry]? {
+        guard let comparedCard else { return nil }
+        if let comparedField { return CardCompare.fieldEntries(comparedCard, path: comparedField, name) }
+        return CardCompare.entries(comparedCard, name)
+    }
 
     /// Tags move in a locked main too (`specboard://SpecBoard/Docs/Design:DesignBranches` §8): they stay
     /// editable where only the lock holds the rest.
@@ -47,6 +59,8 @@ struct CardDetails: View {
     /// Sections that start folded. Rules and metadata can run to a dozen entries
     /// each, and burying the rest under them hides the thing most often looked for.
     @State private var folded: Set<String> = ["rules", "listFace", "payloads", "absent", "metadata", "history"]
+    /// The cards and fields whose rules were open here: kept open as rules are added to them.
+    @State private var rulesOpen: Set<String> = []
 
     /// In the property panel the parts are its table; in a card editor's small
     /// windows, a column of headed blocks.
@@ -279,43 +293,90 @@ struct CardDetails: View {
             section(L10n[.Common.wordExport]) { CardExports(model: model, card: schema) }
         }
 
-        if let discriminator = schema.discriminator {
-            section(BuiltinWords.field(schema.kind.rawValue, "discriminator")) {
-                writtenByMcp
-                HStack(spacing: 6) {
-                    Text(discriminator).font(.app(11.5, design: .monospaced))
-                    Text(schema.variantValues.joined(separator: " / "))
-                        .font(.app(11)).foregroundStyle(.secondary)
+        if schema.kind == .entity, editable, compared("indexes") == nil {
+            foldable("indexes", BuiltinWords.field("entity", "indexes"), count: schema.indexes.count) {
+                IndexesEditor(model: model, indexes: schema.indexes, fields: schema.fields.map(\.name)) {
+                    model.editIndexes($0, card: schema.id)
                 }
+                .id("indexes-\(schema.id)")
             }
-        }
-
-        if !schema.rules.isEmpty { rulesSection(schema.rules) }
-
-        if let face = schema.shapeFace { listFaceSection(face, of: schema) }
-
-        if !schema.absentFields.isEmpty {
-            foldable("absent", BuiltinWords.field(schema.kind.rawValue, "absentFields"), count: schema.absentFields.count) {
-                writtenByMcp
-                ForEach(schema.absentFields, id: \.name) { absent in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(absent.name).font(.app(11.5, design: .monospaced))
-                        Text(absent.reason)
-                            .font(.app(11)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+        } else if schema.kind == .entity, !schema.indexes.isEmpty || compared("indexes") != nil {
+            foldable("indexes", BuiltinWords.field("entity", "indexes"), count: schema.indexes.count,
+                     changed: compared("indexes") != nil) {
+                if let entries = compared("indexes") {
+                    comparedGroup("indexes", entries)
+                } else {
+                    ForEach(Array(schema.indexes.enumerated()), id: \.offset) { _, index in
+                        HStack(spacing: 6) {
+                            Text(index.fields.joined(separator: ", "))
+                                .font(.app(11.5, design: .monospaced))
+                                .textSelection(.enabled)
+                            if index.unique { tag(BuiltinWords.recordField("unique")) }
+                        }
                     }
                 }
             }
         }
 
-        if !schema.metadata.isEmpty {
-            foldable("metadata", L10n[.CardEditor.sectionMetadata], count: schema.metadata.count) {
-                ForEach(schema.metadata.sorted(by: { $0.key < $1.key }), id: \.key) { pair in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(pair.key)
-                            .font(.app(11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        Text(pair.value).font(.app(11.5)).textSelection(.enabled)
+        if schema.discriminator != nil || compareShown["discriminator"] != nil {
+            section(BuiltinWords.field(schema.kind.rawValue, "discriminator")) {
+                writtenByMcp
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(schema.discriminator ?? L10n[.Common.wordNone]).font(.app(11.5, design: .monospaced))
+                        Text(schema.variantValues.joined(separator: " / "))
+                            .font(.app(11)).foregroundStyle(.secondary)
+                    }
+                    if let shown = compareShown["discriminator"] { CompareWas(shown: shown) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .compareMark(compareShown["discriminator"]?.change, lit: compareLitRow == "discriminator")
+                .id(CardCompare.panelId("discriminator"))
+            }
+        }
+
+        if editable, compared("rules") == nil, schema.kind == .entity || schema.kind == .value {
+            rulesEditor(schema.rules, owner: schema, at: schema.id) { model.editRules($0, card: schema.id) }
+        } else if !schema.rules.isEmpty || compared("rules") != nil {
+            rulesSection(schema.rules)
+        }
+
+        if let face = schema.shapeFace ?? (compareShown["face"] != nil ? JSONValue.object([:]) : nil) {
+            listFaceSection(face, of: schema)
+        }
+
+        if !schema.absentFields.isEmpty || compared("absentFields") != nil {
+            foldable("absent", BuiltinWords.field(schema.kind.rawValue, "absentFields"), count: schema.absentFields.count,
+                     changed: compared("absentFields") != nil) {
+                writtenByMcp
+                if let entries = compared("absentFields") {
+                    comparedGroup("absentFields", entries)
+                } else {
+                    ForEach(schema.absentFields, id: \.name) { absent in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(absent.name).font(.app(11.5, design: .monospaced))
+                            Text(absent.reason)
+                                .font(.app(11)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
+
+        if !schema.metadata.isEmpty || compared("metadata") != nil {
+            foldable("metadata", L10n[.CardEditor.sectionMetadata], count: schema.metadata.count,
+                     changed: compared("metadata") != nil) {
+                if let entries = compared("metadata") {
+                    comparedGroup("metadata", entries)
+                } else {
+                    ForEach(schema.metadata.sorted(by: { $0.key < $1.key }), id: \.key) { pair in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(pair.key)
+                                .font(.app(11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            Text(pair.value).font(.app(11.5)).textSelection(.enabled)
+                        }
                     }
                 }
             }
@@ -460,7 +521,7 @@ struct CardDetails: View {
                             next[index] = text
                             model.setHolds(schema.id, next)
                         }
-                        .id("hold-\(schema.id)-\(index)-\(path)")
+                        .id("hold-\(schema.id)-\(index)")
                         // Picked from the project's own cards, the ones the store sees, in full.
                         PathPickButton(title: "…", detail: model.detail, owner: schema,
                                        wanted: PathWanted(cards: [.entity, .value])) { written in
@@ -522,7 +583,21 @@ struct CardDetails: View {
             PropertyRow("type", help: L10n[.CardEditor.helpFieldType]) {
                 // An embedded field's type is the card its embed line reaches: said, not
                 // picked — the line is what makes it.
-                if field.type.isRef {
+                if field.type.isRef, let union = field.union {
+                    // A union says every member, and the value of the discriminator each is for.
+                    let members = union.compactMap { member in model.card(through: member.id).map { (member, $0) } }
+                    let names = field.shapeIds.compactMap { model.card(through: $0)?.name }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(names.isEmpty ? L10n[.CardEditor.fieldEmbedsNothing]
+                             : L10n[.CardEditor.fieldEmbeds(names.joined(separator: " | "))])
+                            .font(.app(11.5, design: .monospaced))
+                        // A member two values are for has a line for each.
+                        ForEach(Array(members.filter { $0.0.equals != nil }.enumerated()), id: \.offset) { _, pair in
+                            Text(L10n[.CardEditor.fieldEmbedsWhen(pair.0.field ?? "", pair.0.equals ?? "", pair.1.name)])
+                                .font(.app(10.5)).foregroundStyle(.tertiary)
+                        }
+                    }
+                } else if field.type.isRef {
                     Text(field.embeds.flatMap { model.card(through: $0) }.map { L10n[.CardEditor.fieldEmbeds($0.name)] } ?? L10n[.CardEditor.fieldEmbedsNothing])
                         .font(.app(11.5, design: .monospaced))
                 } else if editable {
@@ -548,7 +623,7 @@ struct CardDetails: View {
                     }
                     CommitField.refusing(L10n[.Common.wordNone], text: types.joined(separator: ", "), monospaced: true,
                                          refuse: { text in model.refusal { write(text) } }, leave: write)
-                    .id("falso-\(field.id)-\(types.joined(separator: ","))")
+                    .id("falso-\(field.id)")
                 } else {
                     Text(types.isEmpty ? L10n[.Common.wordNone] : types.joined(separator: ", "))
                         .font(.app(11.5, design: .monospaced)).foregroundStyle(types.isEmpty ? .tertiary : .primary)
@@ -556,24 +631,35 @@ struct CardDetails: View {
             }
             flagRow("unique", L10n[.CardEditor.helpUnique], field.isUnique) { model.updateField(field.id, .init(isUnique: $0)) }
             flagRow("primaryKey", L10n[.CardEditor.helpPrimaryKey], field.isPk) { model.updateField(field.id, .init(isPk: $0)) }
+            heldRows(field)
             PropertyRow("written", help: L10n[.CardEditor.helpWritten]) {
                 Text(typeSummary(field)).font(.app(11, design: .monospaced)).foregroundStyle(.secondary)
             }
         }
 
-        if let constValue = field.constValue, !constValue.isNull {
+        if field.constValue.map({ !$0.isNull }) == true || compareShown["const"] != nil {
             section(L10n[.CardEditor.sectionConstValue]) {
-                Text(constValue.display)
-                    .font(.app(12, design: .monospaced))
-                    .textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(field.constValue.map(\.display) ?? L10n[.Common.wordNone])
+                        .font(.app(12, design: .monospaced))
+                        .textSelection(.enabled)
+                    if let shown = compareShown["const"] { CompareWas(shown: shown) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .compareMark(compareShown["const"]?.change)
                 Text(L10n[.CardEditor.noteLiteralType])
                     .font(.app(10.5)).foregroundStyle(.tertiary)
             }
         }
 
-        if field.type.isRef, let target = field.embeds, let schema = model.card(through: target) {
+        // The cards whose shapes it is: a union's every member.
+        let shapes = field.type.isRef
+            ? field.shapeIds.compactMap { model.card(through: $0) } : []
+        if !shapes.isEmpty {
             section(L10n[.CardEditor.sectionEmbeddedCard]) {
-                navigate(to: schema, note: L10n[.CardEditor.noteJsonShape(schema.name)])
+                ForEach(shapes, id: \.id) { schema in
+                    navigate(to: schema, note: L10n[.CardEditor.noteJsonShape(schema.name)])
+                }
             }
         }
 
@@ -583,18 +669,108 @@ struct CardDetails: View {
             LineList(model: model, source: source, editable: editable)
         }
 
-        if !field.variants.isEmpty {
+        if !field.variants.isEmpty || compared("variants") != nil {
             section(BuiltinWords.recordField("variants")) {
                 writtenByMcp
-                FlowRow(spacing: 5) {
-                    ForEach(field.variants, id: \.self) { plain($0) }
+                if let entries = compared("variants") {
+                    comparedGroup("variants", entries)
+                } else {
+                    FlowRow(spacing: 5) {
+                        ForEach(field.variants, id: \.self) { plain($0) }
+                    }
                 }
             }
         }
 
-        if !field.rules.isEmpty { rulesSection(field.rules) }
+        if editable, compared("rules") == nil {
+            rulesEditor(field.rules, owner: location.schema, at: field.id) { model.editRules($0, field: field.id) }
+        } else if !field.rules.isEmpty || compared("rules") != nil {
+            rulesSection(field.rules)
+        }
 
         usedBySection(location.dotted, in: location.schema)
+    }
+
+    /// The types a range is written on, and those a length is.
+    private static let rangedTypes: Set<String> = ["int", "float", "decimal"]
+    private static let measuredTypes: Set<String> = ["string", "text", "url", "email"]
+    /// The types whose default is written as its text, not as JSON: a decimal's value is its text too.
+    private static let textTypes: Set<String> = ["string", "text", "url", "email", "uuid", "date", "datetime", "decimal"]
+
+    /// What a field's values are held to besides its type, the rows its type takes, there whether it has them
+    /// or not: a default always; a list's count; a number's range or a text's length, each element's on a list
+    /// (`specboard://SpecBoard/Docs/Design:UI` §7).
+    @ViewBuilder
+    private func heldRows(_ field: FieldNode) -> some View {
+        let type = field.type.isRef ? "" : field.type.rawValue
+        let count = { (value: Int?) in value.map(String.init) ?? "" }
+        heldRow(field, "default", L10n[.CardEditor.helpDefault], text: Self.defaultText(field)) {
+            Self.defaultValue($0, of: field)
+        }
+        if field.isArray {
+            heldRow(field, "minItems", L10n[.CardEditor.helpMinItems], text: count(field.minItems), value: Self.heldValue)
+            heldRow(field, "maxItems", L10n[.CardEditor.helpMaxItems], text: count(field.maxItems), value: Self.heldValue)
+        }
+        if Self.rangedTypes.contains(type) {
+            heldRow(field, "minimum", L10n[.CardEditor.helpMinimum], text: field.minimum?.display ?? "", value: Self.heldValue)
+            heldRow(field, "maximum", L10n[.CardEditor.helpMaximum], text: field.maximum?.display ?? "", value: Self.heldValue)
+        }
+        if Self.measuredTypes.contains(type) {
+            heldRow(field, "minLength", L10n[.CardEditor.helpMinLength], text: count(field.minLength), value: Self.heldValue)
+            heldRow(field, "maxLength", L10n[.CardEditor.helpMaxLength], text: count(field.maxLength), value: Self.heldValue)
+        }
+    }
+
+    /// One of them as a row: a field to write it in, empty when there is none. Left empty it is taken away; what
+    /// the core refuses is said under the field, and nothing is written.
+    private func heldRow(_ field: FieldNode, _ key: String, _ help: String, text: String,
+                         value: @escaping (String) -> Any) -> some View {
+        PropertyRow(key, help: help) {
+            if editable {
+                let write = { (typed: String) in
+                    let given = typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? NSNull() : value(typed)
+                    model.updateField(field.id, FieldEdit(held: [key: given]))
+                }
+                CommitField.refusing(L10n[.Common.wordNone], text: text, monospaced: true,
+                                     refuse: { typed in model.refusal { write(typed) } }, leave: write)
+                .id("f\(key)-\(field.id)")
+            } else {
+                Text(text.isEmpty ? L10n[.Common.wordNone] : text)
+                    .font(.app(11.5, design: .monospaced))
+                    .foregroundStyle(text.isEmpty ? .tertiary : .primary)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    /// A field's default as its row shows it: a text field's as its text, any other's as JSON.
+    private static func defaultText(_ field: FieldNode) -> String {
+        guard let value = field.defaultValue, !value.isNull else { return "" }
+        if takesText(field), case .string(let text) = value { return text }
+        return value.jsonText
+    }
+
+    /// What is typed in a field's default row as written: a text field's as it is typed, any other's as `heldValue`.
+    private static func defaultValue(_ typed: String, of field: FieldNode) -> Any {
+        takesText(field) ? typed : heldValue(typed)
+    }
+
+    private static func takesText(_ field: FieldNode) -> Bool {
+        !field.isArray && !field.type.isRef && textTypes.contains(field.type.rawValue)
+    }
+
+    /// What is typed in one of the rows as written: JSON (a number, true, a list) when it reads as JSON, else the
+    /// text itself — for the core to take or to refuse with its reason.
+    private static func heldValue(_ typed: String) -> Any {
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A number past what a double holds (`-1e400`) reads as infinite, which JSON cannot hold: the text, for the
+        // core to refuse as it refuses any it does not take.
+        if let data = text.data(using: .utf8),
+           let read = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+           JSONSerialization.isValidJSONObject([read]) {
+            return read
+        }
+        return text
     }
 
     /// A field's flag as a row of the table: a check to change, or yes / no to read.
@@ -622,33 +798,53 @@ struct CardDetails: View {
 
     // MARK: - Shared pieces
 
+    /// The rules of a card or a field where they can be written: shown even when there are none, to add one.
+    private func rulesEditor(_ rules: [Rule], owner: SchemaNode, at id: String,
+                             write: @escaping (ListEdit<Rule>) -> Void) -> some View {
+        // Folded for the length of the rules: with none, what it holds is the menu to add one, and it stays open as
+        // they are added in it.
+        foldable("rules", BuiltinWords.field("entity", "rules"), count: rules.count,
+                 opens: rules.isEmpty || rulesOpen.contains(id)) {
+            RulesEditor(model: model, rules: rules, owner: owner, write: write)
+                .id("rules-\(id)")
+                .onAppear { rulesOpen.insert(id) }
+        }
+    }
+
     @ViewBuilder
     private func rulesSection(_ rules: [Rule]) -> some View {
-        foldable("rules", BuiltinWords.field("entity", "rules"), count: rules.count) {
-            writtenByMcp
-            ForEach(Array(rules.enumerated()), id: \.offset) { _, rule in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(rule.kind).font(.app(11.5, design: .monospaced))
-                        if knownRules[rule.kind] == nil {
-                            // Unknown kinds are stored untouched and degrade to a
-                            // comment on export rather than being refused.
-                            Text(L10n[.CardEditor.ruleUnknown]).font(.app(10)).foregroundStyle(.tertiary)
-                        }
+        foldable("rules", BuiltinWords.field("entity", "rules"), count: rules.count, changed: compared("rules") != nil) {
+            if let entries = compared("rules") {
+                comparedGroup("rules", entries)
+            } else {
+                ruleList(rules)
+            }
+        }
+    }
+
+    private func ruleList(_ rules: [Rule]) -> some View {
+        ForEach(Array(rules.enumerated()), id: \.offset) { _, rule in
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(rule.kind).font(.app(11.5, design: .monospaced))
+                    if knownRules[rule.kind] == nil {
+                        // Unknown kinds are stored untouched and degrade to a
+                        // comment on export rather than being refused.
+                        Text(L10n[.CardEditor.ruleUnknown]).font(.app(10)).foregroundStyle(.tertiary)
                     }
-                    if !rule.params.isEmpty {
-                        Text(rule.params.sorted(by: { $0.key < $1.key })
-                            .map { "\($0.key): \($0.value.display)" }
-                            .joined(separator: "  "))
-                            .font(.app(11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let note = knownRules[rule.kind]?.note {
-                        Text(note)
-                            .font(.app(10.5)).foregroundStyle(.tertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                }
+                if !rule.params.isEmpty {
+                    Text(rule.params.sorted(by: { $0.key < $1.key })
+                        .map { "\($0.key): \($0.value.display)" }
+                        .joined(separator: "  "))
+                        .font(.app(11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let note = knownRules[rule.kind]?.note {
+                    Text(note)
+                        .font(.app(10.5)).foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -660,8 +856,14 @@ struct CardDetails: View {
     private func listFaceSection(_ face: JSONValue, of shape: SchemaNode) -> some View {
         let lookup: SchemaLookup = { model.detail?.directory.schema(id: $0) }
         let lines = ShapeFaceLines.lines(face, values: ShapeFaceLines.markEnum(shape, lookup: lookup))
-        foldable("listFace", BuiltinWords.field(shape.kind.rawValue, "face")) {
+        foldable("listFace", BuiltinWords.field(shape.kind.rawValue, "face"), changed: compareShown["face"] != nil) {
             writtenByMcp
+            if let shown = compareShown["face"] {
+                CompareWas(shown: shown)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .compareMark(shown.change, lit: compareLitRow == "face")
+                    .id(CardCompare.panelId("face"))
+            }
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if line.key.isEmpty {
@@ -939,17 +1141,26 @@ struct CardDetails: View {
     }
 
     /// Said at the head of what the panel shows but cannot write: MCP writes it.
+    /// A group's values while its card is compared, outlined when the band's arrows went to it.
+    private func comparedGroup(_ name: String, _ entries: [CardCompare.Entry]) -> some View {
+        CompareEntries(entries: entries)
+            .compareMark(nil, lit: compareLitRow == name)
+            .id(CardCompare.panelId(name))
+    }
+
     private var writtenByMcp: some View {
         Text(L10n[.CardEditor.writtenByMcp]).font(.app(10.5)).foregroundStyle(.tertiary)
     }
 
     @ViewBuilder
     private func foldable<Content: View>(
-        _ key: String, _ title: String, count: Int? = nil,
+        _ key: String, _ title: String, count: Int? = nil, changed: Bool = false, opens: Bool = false,
         @ViewBuilder content: () -> Content
     ) -> some View {
         if inPanel {
-            PropertyCategory(title: title, count: count, startsFolded: folded.contains(key)) {
+            // A group the branch changed starts open while its card is compared, its marks in sight; one that `opens`
+            // too, as what is in it is short.
+            PropertyCategory(title: title, count: count, startsFolded: folded.contains(key) && !changed && !opens) {
                 VStack(alignment: .leading, spacing: 6) { content() }
                     .padding(.horizontal, 18).padding(.vertical, 6)
             }
@@ -998,13 +1209,19 @@ struct CardDetails: View {
 
         foldable("tags", L10n[.Common.wordTags], count: schema.tags.count) {
             if !tagsEditable {
-                if schema.tags.isEmpty {
-                    Text(L10n[.Common.wordNone]).font(.app(11)).foregroundStyle(.tertiary)
-                } else {
-                    FlowRow(spacing: 5) {
-                        ForEach(schema.tags, id: \.self) { plain($0) }
+                // While the card is compared, main's tags under them.
+                VStack(alignment: .leading, spacing: 3) {
+                    if schema.tags.isEmpty {
+                        Text(L10n[.Common.wordNone]).font(.app(11)).foregroundStyle(.tertiary)
+                    } else {
+                        FlowRow(spacing: 5) {
+                            ForEach(schema.tags, id: \.self) { plain($0) }
+                        }
                     }
+                    if let shown = compareShown["tags"] { CompareWas(shown: shown) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .compareMark(compareShown["tags"]?.change, lit: compareLitRow == "tags")
             } else if !schema.tags.isEmpty {
                 FlowRow(spacing: 5) {
                     ForEach(schema.tags, id: \.self) { tag in
@@ -1119,6 +1336,16 @@ struct CardDetails: View {
         MarkdownView(text: text, size: 12)
     }
 
+    /// A word that marks a row, as a field's row in the card editor marks it.
+    private func tag(_ text: String) -> some View {
+        Text(text)
+            .font(.app(9))
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Color.secondary.opacity(0.14)))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+    }
+
     private func plain(_ text: String) -> some View {
         Text(text)
             .font(.app(10.5, design: .monospaced))
@@ -1189,6 +1416,7 @@ struct CardTools: View {
 
     var body: some View {
         if compact {
+            CompareToggle(model: model, card: card)
             Menu {
                 Button(L10n[.CardEditor.wordConnections]) { showsConnections = true }
                 Button(DiagramMenus.connectionsWord) { model.openConnections(card.id) }
@@ -1207,6 +1435,7 @@ struct CardTools: View {
             }
         } else {
             HStack(spacing: 6) {
+                CompareToggle(model: model, card: card)
                 Button { showsConnections.toggle() } label: {
                     Label(L10n[.CardEditor.wordConnections], systemImage: "point.3.connected.trianglepath.dotted")
                 }

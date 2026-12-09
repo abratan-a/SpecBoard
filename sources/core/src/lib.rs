@@ -38,7 +38,8 @@
 //!   `writing_rules_set`・`places`・`place_unplaced`・`prune`・
 //!   `release_screen_holds`
 //!
-//! 書いた頼みは、書いた木ごとに知らせる（`{"op": "changed", "project", "branch", "rev"}`）。ハブの様子・共有・
+//! 書いた頼みは、書いた木ごとに知らせる（`{"op": "changed", "project", "branch", "rev"}`）。頼みに `window`（アプリの
+//! ウィンドウの番号）があれば、知らせにも同じ `window` を付ける（アプリが、書いたウィンドウ以外へ配るため）。ハブの様子・共有・
 //! 共有されたプロジェクトが変わったら `{"op": "hub"}`。
 //!
 //! どの頼みにも `lang`（`text::LANGUAGES` のどれか）を添えられ、コアの作る文はその言語で答える（画面は画面の言語、
@@ -196,9 +197,8 @@ pub struct Core {
     work: workdir::Shared,
     /// What was read of the store, kept while it stands as it was read (`kept`).
     readings: Arc<kept::Readings>,
-    /// The access keys a request came by while a write held the store, to note as used once it is
-    /// free (`Core::caller`).
-    used: Mutex<Vec<String>>,
+    /// The keys used since the store last took their time of use, and when (`access::Used`).
+    used: access::Used,
     listeners: Mutex<Vec<Arc<dyn Listener>>>,
     /// What answers `app_control`; none until the app hands it over.
     app: Mutex<Option<Arc<dyn App>>>,
@@ -229,6 +229,13 @@ pub fn project_rebuilds_on_this_thread() -> u64 {
 #[doc(hidden)]
 pub fn project_bring_ups_on_this_thread() -> u64 {
     tools::brought_whole_on_this_thread()
+}
+
+/// How many times a tree was typed for the core's own reading on this thread so far (`detail::typed`):
+/// main's, and any other's. For the tests that hold what a read costs; nothing else needs it.
+#[doc(hidden)]
+pub fn trees_typed_on_this_thread() -> (u64, u64) {
+    detail::typed_on_this_thread()
 }
 
 /// How many projects worked out whole are held on this thread now: none once a call is done — what
@@ -271,7 +278,7 @@ impl Core {
             readers,
             work: workdir::Shared::default(),
             readings: Arc::new(kept::Readings::of(place)),
-            used: Mutex::new(Vec::new()),
+            used: access::Used::default(),
             listeners: Mutex::new(Vec::new()),
             app: Mutex::new(None),
             hub: Mutex::new(None),
@@ -360,6 +367,8 @@ impl Core {
         // Everything the call says, down to the tools a batch runs, is said in the language it
         // asked for.
         let _lang = text::bind(request.get("lang").and_then(Value::as_str));
+        // The app's window that asked, told with what it writes (`ops::bind_window`).
+        let _window = ops::bind_window(request.get("window").and_then(Value::as_u64));
         let op = request
             .get("op")
             .and_then(Value::as_str)
@@ -602,11 +611,8 @@ impl Drop for Locked<'_> {
     fn drop(&mut self) {
         // What a write read anew of the working directories and committed, for the others.
         let _ = workdir::give_out(&self.store, &self.core.work, true);
-        // The keys that came while the store was held, noted as used now.
-        let used = std::mem::take(&mut *self.core.used.lock().unwrap_or_else(|e| e.into_inner()));
-        for key in used {
-            access::note_used(&self.store.conn, &key);
-        }
+        // The keys used since the last write, written with this one.
+        self.core.used.write(&self.store.conn);
     }
 }
 
@@ -820,7 +826,7 @@ mod tests {
             [
                 "main のロックを外した",
                 "main をロックした",
-                "プロジェクトのファイル（バージョン 35）からインポートした"
+                "プロジェクトのファイル（バージョン 37）からインポートした"
             ]
         );
         let heard = heard.0.lock().unwrap();
@@ -830,6 +836,66 @@ mod tests {
             parse(&heard[0]),
             json!({ "op": "changed", "project": project, "branch": "", "rev": 1 })
         );
+    }
+
+    #[test]
+    fn what_a_window_wrote_is_told_with_its_number() {
+        let (project, _) = built_ids();
+        let project = project.as_str();
+        let core = written();
+        let heard = Arc::new(Heard(Mutex::new(Vec::new())));
+        core.listen(heard.clone());
+        let call = |request: Value| parse(&core.call(&request.to_string()));
+        let relabel = |label: &str, window: Option<u64>| {
+            let mut request = json!({"op": "tool", "name": "card_update", "arguments": {
+                "project": project, "target": "Free:Memo", "value": {"label": label},
+            }});
+            if let Some(window) = window {
+                request["window"] = window.into();
+            }
+            call(request)
+        };
+        let take = || std::mem::take(&mut *heard.0.lock().unwrap());
+
+        assert!(relabel("二", Some(2))["error"].is_null());
+        let told = take();
+        assert!(!told.is_empty());
+        assert!(told.iter().all(|n| parse(n)["window"] == 2), "{told:?}");
+        assert!(relabel("無し", None)["error"].is_null());
+        let told = take();
+        assert!(!told.is_empty());
+        assert!(
+            told.iter().all(|n| parse(n).get("window").is_none()),
+            "{told:?}"
+        );
+
+        call(json!({"op": "ping", "window": 2}));
+        let told = take();
+        assert_eq!(told.len(), 1);
+        assert!(parse(&told[0]).get("window").is_none(), "{told:?}");
+
+        // The hold is this Mac's whichever window began it: another window's write goes into it.
+        let before = call(json!({"op": "commits", "project": project}))["result"]["commits"]
+            .as_array()
+            .unwrap()
+            .len();
+        let begun = call(json!({"op": "group_begin", "project": project, "window": 2}));
+        assert!(begun["error"].is_null(), "{begun}");
+        let written = relabel("三", Some(3));
+        assert!(written["error"].is_null(), "{written}");
+        let ended = call(json!({"op": "group_end", "project": project, "window": 3}));
+        assert!(ended["error"].is_null(), "{ended}");
+        assert!(
+            call(json!({"op": "holds", "project": project}))["result"]["holds"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let after = call(json!({"op": "commits", "project": project}))["result"]["commits"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(after, before + 1);
     }
 
     #[test]

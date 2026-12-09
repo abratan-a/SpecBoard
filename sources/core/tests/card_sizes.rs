@@ -155,6 +155,40 @@ fn a_height_too_short_for_the_strips_is_placed_as_tall_as_it_is_drawn() {
 }
 
 #[test]
+fn a_face_with_markdown_is_placed_no_shorter_than_its_fields() {
+    let core = core();
+    ok(
+        &core,
+        "kind_create",
+        json!({"target": "ticket", "value": {"of": "card",
+            "fields": [
+                {"name": "a", "fieldtype": "text"}, {"name": "b", "fieldtype": "text"},
+                {"name": "c", "fieldtype": "text"}, {"name": "d", "fieldtype": "text"},
+                {"name": "memo", "fieldtype": "markdown"}],
+            "face": {"top": ["a", "b", "c", "d"], "markdown": "memo"}}}),
+    );
+    ok(
+        &core,
+        "card_create",
+        json!({"target": "Free:T", "value": {"kind": "ticket", "topLeft": {"x": 300, "y": 200}}}),
+    );
+    // Its fields are all drawn above its page, and the strip saying the page goes on under them: two
+    // cells for its border, header and padding, a row of a cell for each of the four and one for the
+    // strip, however short the height written.
+    update(&core, "Free:T", json!({"size": {"w": 10, "h": 3}}));
+    let read = at(&core, "Free:T");
+    assert_eq!(read["size"], json!({"w": 10, "h": 7}), "{read}");
+    assert_eq!(read["bottomRight"]["y"], 200 + 7 - 1, "{read}");
+    assert_eq!(read["ownSize"], json!({"w": 10, "h": 3}), "{read}");
+    assert_eq!(
+        placed(&core, "Free", "Free:T")["size"],
+        json!({"w": 10, "h": 3})
+    );
+    update(&core, "Free:T", json!({"size": {"w": 10, "h": 8}}));
+    assert_eq!(at(&core, "Free:T")["size"], json!({"w": 10, "h": 8}));
+}
+
+#[test]
 fn a_size_said_wrongly_or_of_a_card_that_cannot_carry_one_is_refused() {
     let core = core();
     let said = refused(

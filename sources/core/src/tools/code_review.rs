@@ -7,7 +7,8 @@
 //!
 //! What is recorded is one table for the project, by the line's id (`code_marks`): not a tree's
 //! content, so recording is no commit, a locked main takes it, and a line has one record whatever
-//! tree reads it (a branch's line keeps its id when it goes into main). The code is read only
+//! tree reads it (a branch's line keeps its id when it goes into main; where main holds the same
+//! line already, the merge keeps main's id and so main's record). The code is read only
 //! through this machine's folders (`code::files::Dirs`): where a working directory is bound to none,
 //! or the file cannot be read here, nothing is said of the line. Where the folder is read and the
 //! file or the function is not there, the line is `broken`, with why (as the check's

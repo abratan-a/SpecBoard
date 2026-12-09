@@ -1259,7 +1259,7 @@ pub(super) mod tests {
         let checkout = call(
             &core,
             "card_list",
-            json!({"project": "見本", "value": {"in": "Charts/Shop:Checkout", "limit": 200}}),
+            json!({"project": "見本", "value": {"in": "Charts/Shop:Checkout", "limit": 200, "include": ["fields", "connections"]}}),
         )
         .unwrap()
         .to_string();

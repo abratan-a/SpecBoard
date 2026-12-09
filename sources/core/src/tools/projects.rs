@@ -53,7 +53,7 @@ fn section_doc(
 /// it is told only that the name cannot be used — not which project has it, nor its slug.
 fn unique_name(conn: &Connection, name: &str, excluding: Option<&str>) -> Result<(), String> {
     let mut stmt = conn
-        .prepare("SELECT id, name, slug FROM projects")
+        .prepare_cached("SELECT id, name, slug FROM projects")
         .map_err(sql)?;
     let taken = stmt
         .query_map([], |r| {
@@ -833,7 +833,7 @@ mod tests {
             let store = core.lock();
             let mut stmt = store
                 .conn
-                .prepare(
+                .prepare_cached(
                     "SELECT c.branch_id, l.summary FROM commit_lines l JOIN commits c ON c.id = l.commit_id
                       JOIN projects p ON p.id = c.project_id WHERE p.slug = '新しいプロジェクト' ORDER BY c.branch_id, l.idx",
                 )

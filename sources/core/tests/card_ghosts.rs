@@ -20,6 +20,15 @@ fn read(core: &Core, target: &str) -> Value {
     ok(core, "card_read", json!({"target": target}))
 }
 
+/// The parts of a card named in `include`, read alone.
+fn read_with(core: &Core, target: &str, include: &[&str]) -> Value {
+    ok(
+        core,
+        "card_read",
+        json!({"target": target, "value": {"include": include}}),
+    )
+}
+
 /// A card's lines (`connections`) as it writes them, each changed by `change` (and those it
 /// gives back after): what it holds now.
 fn lines(core: &Core, card: &str, change: impl Fn(&mut Vec<Value>)) -> Value {
@@ -147,7 +156,8 @@ fn a_ghost_is_a_card_of_its_section_named_as_it_says_and_read_as_one() {
     assert_eq!(read["resolvesTo"], "Schemas:Customer");
     assert_eq!(read["targetKind"], "entity");
     // It has a place on its section's diagram, as a card has.
-    assert!(read["topLeft"].is_object(), "{read}");
+    let placed = read_with(&core, "Schemas/Ordering:Customer", &["at"]);
+    assert!(placed["topLeft"].is_object(), "{placed}");
 
     // Named among its section's cards, after them; counted apart.
     let section = ok(&core, "section_read", json!({"target": "Schemas/Ordering"}));
@@ -270,7 +280,7 @@ fn a_ghost_is_made_where_top_left_says_and_takes_no_size() {
         json!({"target": "Docs:Buyer", "value": {
             "kind": "ghost", "target": "Schemas:Customer", "topLeft": {"x": 200, "y": 200}}}),
     );
-    let read = read(&core, "Docs:Buyer");
+    let read = read_with(&core, "Docs:Buyer", &["at"]);
     assert_eq!(read["kind"], "ghost", "{read}");
     assert_eq!(read["topLeft"], json!({"x": 200, "y": 200}), "{read}");
 
@@ -574,7 +584,7 @@ fn a_path_through_a_ghost_goes_on_in_its_card_and_is_kept_as_written() {
     assert_eq!(to("buyer"), "Schemas/Ordering:Customer");
     assert_eq!(to("customer_id"), "Schemas/Ordering:Customer");
     // What points at the card through it is counted on the card.
-    let referred = read(&core, "Schemas:Customer")["referencedBy"].clone();
+    let referred = read_with(&core, "Schemas:Customer", &["ref_by"])["referencedBy"].clone();
     assert!(
         referred
             .as_array()

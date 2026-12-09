@@ -30,7 +30,8 @@ struct GoalEditor: View {
     }
 
     @State private var controller = CardCanvasController()
-    @State private var mode = Mode.map
+    /// Its body or its card map: the model's, which the find bar and the menu read.
+    private var mode: Mode { model.goalBodies.contains(goal.id) ? .body : .map }
     /// 「task を足す」 open, and what is written in it.
     @State private var adding = false
     @State private var newName = ""
@@ -51,7 +52,9 @@ struct GoalEditor: View {
                     .help(L10n[.Board.goalAddTaskHelp])
                     .popover(isPresented: $adding, arrowEdge: .bottom) { addingTask }
             } modes: {
-                Picker("", selection: $mode) {
+                Picker("", selection: Binding(get: { mode }, set: { mode in
+                    if mode == .body { model.goalBodies.insert(goal.id) } else { model.goalBodies.remove(goal.id) }
+                })) {
                     ForEach(Mode.allCases, id: \.self) {
                         BarLabel(title: $0.title, systemImage: $0 == .map ? "rectangle.3.group" : "doc.text").tag($0)
                     }

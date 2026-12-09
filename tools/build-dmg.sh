@@ -104,13 +104,14 @@ check CFBundleVersion "$BUILD_NUMBER"
 check SpecBoardUpdateFeedURL "$SPECBOARD_UPDATE_FEED_URL"
 check SpecBoardUpdateFeedRepo "$SPECBOARD_UPDATE_FEED_REPO"
 
-# A compressed DMG (UDZO) with the app and a link to /Applications
+# A compressed DMG (ULMO: LZMA, smaller than zlib's UDZO, opened by every macOS the app runs on) with the app
+# and a link to /Applications
 stage="$work/dmg"
 mkdir -p "$stage"
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
 dmg="$out/SpecBoard-${version}.dmg"
 rm -f "$dmg"
-hdiutil create -quiet -volname "SpecBoard ${version}" -srcfolder "$stage" -ov -format UDZO "$dmg"
+hdiutil create -quiet -volname "SpecBoard ${version}" -srcfolder "$stage" -ov -format ULMO "$dmg"
 echo "built: ${dmg} (version ${version}, build ${BUILD_NUMBER})"
 codesign -dv "$app" 2>&1 | grep -E "^TeamIdentifier" || true

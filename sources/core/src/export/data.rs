@@ -5,17 +5,19 @@
 //! an element of an array holds it under the line's `key`. What the project holds as MCP tools
 //! (`tools.json`, what `tools/list` and `guide` are made of; `mcp::catalog`) is written so.
 //!
-//! The forms are written as the part of JSON Schema the tools use — `type`, `enum`, `items`,
+//! The forms are written as the part of JSON Schema the tools use — `type`, `enum`, `items`, `const`,
 //! `description`, `properties`, `required`, in that order: a field's type (a string, a number…), whether it
-//! is an array, the other types it takes (`also`), whether it may be null, the enum it embeds, the fields
-//! of the object it is or embeds.
+//! is an array, the other types it takes (`also`), whether it may be null, the enum it embeds, its fixed
+//! value, the fields of the object it is or embeds. A field of several shapes is `oneOf` (`anyOf` with no
+//! tag) of them, and a form told apart by its discriminator `oneOf` of a branch for each value
+//! (`specboard://SpecBoard/Docs/Design:CardKinds`「形どうしの和」).
 
 use super::Project;
 use crate::kinds::ExportAs;
 use crate::model::{Card, Field};
 use crate::ojson;
 use crate::text::Keyed;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// The order the types of a field are written in.
 const ORDER: [&str; 7] = [
@@ -148,7 +150,8 @@ fn put(data: &mut Value, from: &str, key: &str, schema: Value) -> Result<(), Key
 }
 
 /// A form (entity or value) as JSON Schema in the part of it the MCP tools use: `type`, `description`,
-/// `properties`, `required`, and for the fields `enum` and `items`; every form inline, no `$ref`.
+/// `properties`, `required`, and for the fields `enum`, `items` and what their values are held to (a
+/// range, a length, patterns, a count, the default); every form inline, no `$ref`.
 pub fn inline_schema(project: &Project, card: &Card) -> Value {
     object_schema(project, card, 0)
 }
@@ -171,6 +174,31 @@ fn object_schema(project: &Project, card: &Card, depth: usize) -> Value {
             "description".into(),
             said(project, &card.description).into(),
         );
+    }
+    // Told apart by its discriminator: a branch for each of its values, with the fields there.
+    if let Some(union) = super::Union::of(card, project) {
+        let branches: Vec<Value> = union
+            .values
+            .iter()
+            .map(|value| {
+                let fields = union.branch(value);
+                let mut properties = Map::new();
+                properties.insert(
+                    union.discriminator.clone(),
+                    json!({"type": "string", "const": value}),
+                );
+                let mut required = vec![Value::from(union.discriminator.clone())];
+                for field in &fields {
+                    properties.insert(field.name.clone(), field_schema(project, field, depth + 1));
+                    if field.is_required {
+                        required.push(field.name.clone().into());
+                    }
+                }
+                json!({"type": "object", "properties": properties, "required": required})
+            })
+            .collect();
+        out.insert("oneOf".into(), Value::Array(branches));
+        return Value::Object(out);
     }
     fields_into(project, &card.fields, depth, &mut out);
     // The form of the arguments (or of a `value`) always says its properties, none or not.
@@ -212,8 +240,76 @@ fn fields_into(project: &Project, fields: &[Field], depth: usize, out: &mut Map<
     }
 }
 
+/// A field of several shapes: one of them by the tag they hold (`oneOf`, the tag as
+/// `x-discriminator`), else any of them, each written whole; the other types it takes beside them,
+/// null too where it may be (an array's null is the array's).
+fn union_schema(project: &Project, field: &Field, depth: usize) -> Value {
+    let members = crate::tools::unions::members(project, field);
+    let tag = crate::tools::unions::tag(&members).map(|(tag, _)| tag);
+    let key = if tag.is_some() { "oneOf" } else { "anyOf" };
+    let shapes: Vec<Value> = members
+        .iter()
+        .map(|m| {
+            if depth < DEEP {
+                object_schema(project, m, depth)
+            } else {
+                json!({"type": "object"})
+            }
+        })
+        .collect();
+    let one = |list: Vec<Value>| {
+        let mut one = Map::new();
+        one.insert(key.into(), Value::Array(list));
+        if let Some(tag) = tag {
+            one.insert("x-discriminator".into(), tag.into());
+        }
+        one
+    };
+    let mut out = if field.is_array {
+        let also: Vec<String> = field
+            .also
+            .iter()
+            .filter(|t| *t != "object")
+            .cloned()
+            .collect();
+        let mut out = Map::new();
+        out.insert(
+            "type".into(),
+            one_or_list(type_list("array", &also, field.is_nullable)),
+        );
+        out.insert("items".into(), Value::Object(one(shapes)));
+        out
+    } else {
+        let mut list = shapes.clone();
+        let others: Vec<String> = type_list("", &field.also, field.is_nullable)
+            .into_iter()
+            .filter(|t| !t.is_empty() && t != "object" && t != "array")
+            .collect();
+        if !others.is_empty() {
+            list.push(json!({"type": one_or_list(others)}));
+        }
+        if field.also.iter().any(|t| t == "array") {
+            list.push(json!({"type": "array", "items": Value::Object(one(shapes))}));
+        }
+        one(list)
+    };
+    if !field.description.is_empty() {
+        out.insert(
+            "description".into(),
+            said(project, &field.description).into(),
+        );
+    }
+    for (key, value) in super::field_keywords(field) {
+        out.insert(key.into(), value);
+    }
+    Value::Object(out)
+}
+
 /// One field.
 fn field_schema(project: &Project, field: &Field, depth: usize) -> Value {
+    if field.is_ref() && field.is_union() {
+        return union_schema(project, field, depth);
+    }
     // What it is, before arrays and the other types it takes: its type, an enum's values, the fields
     // of an object.
     let mut own = Map::new();
@@ -293,6 +389,12 @@ fn field_schema(project: &Project, field: &Field, depth: usize) -> Value {
         e
     };
 
+    // A number's range, a text's length and patterns: each element's, in an array.
+    let held = if embedded.is_none() && !field.is_object() {
+        super::element_keywords(field)
+    } else {
+        Vec::new()
+    };
     let mut out = Map::new();
     if field.is_array {
         // What else it takes beside the array (a value of its own shape, an object of edits): an
@@ -305,7 +407,11 @@ fn field_schema(project: &Project, field: &Field, depth: usize) -> Value {
             .collect();
         let types = type_list("array", &also, field.is_nullable);
         out.insert("type".into(), one_or_list(types));
-        out.insert("items".into(), Value::Object(element(&own)));
+        let mut items = element(&own);
+        for (key, value) in held {
+            items.insert(key.into(), value);
+        }
+        out.insert("items".into(), Value::Object(items));
     } else if field.also.is_empty() {
         let types = type_list(&primary, &[], field.is_nullable);
         let single = types.len() == 1;
@@ -320,6 +426,9 @@ fn field_schema(project: &Project, field: &Field, depth: usize) -> Value {
         if let Some(v) = own.get("enum") {
             out.insert("enum".into(), with_null(v, field.is_nullable));
         }
+        for (key, value) in held {
+            out.insert(key.into(), value);
+        }
     } else {
         let types = type_list(&primary, &field.also, field.is_nullable);
         out.insert("type".into(), one_or_list(types.clone()));
@@ -327,7 +436,23 @@ fn field_schema(project: &Project, field: &Field, depth: usize) -> Value {
             out.insert("enum".into(), with_null(v, field.is_nullable));
         }
         if types.iter().any(|t| t == "array") {
-            out.insert("items".into(), Value::Object(element(&own)));
+            // An array of its own type: each element held as the value is.
+            let mut items = element(&own);
+            for (key, value) in &held {
+                items.insert((*key).into(), value.clone());
+            }
+            out.insert("items".into(), Value::Object(items));
+        }
+        for (key, value) in held {
+            out.insert(key.into(), value);
+        }
+    }
+    // A fixed value pins the field; one that may be null takes null too.
+    if let Some(fixed) = field.fixed() {
+        if field.is_nullable && !field.is_array {
+            out.insert("enum".into(), json!([super::sorted(fixed), null]));
+        } else {
+            out.insert("const".into(), super::sorted(fixed));
         }
     }
     if !field.description.is_empty() {
@@ -342,6 +467,10 @@ fn field_schema(project: &Project, field: &Field, depth: usize) -> Value {
                 out.insert(key.into(), v.clone());
             }
         }
+    }
+    // An array's count and the default: the whole field's.
+    for (key, value) in super::field_keywords(field) {
+        out.insert(key.into(), value);
     }
     Value::Object(out)
 }

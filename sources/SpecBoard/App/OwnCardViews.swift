@@ -94,7 +94,9 @@ struct OwnFieldControl: View {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return set(nil) }
         guard let data = trimmed.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+              // A number past what a double holds reads as infinite, which JSON cannot hold.
+              JSONSerialization.isValidJSONObject([parsed]) else {
             problem = L10n[.Board.fieldJsonProblem]
             return
         }

@@ -103,21 +103,85 @@ pub(crate) fn branch_diff(
     branch: &str,
     whole: bool,
 ) -> Result<BranchDiff, String> {
-    branch_diff_read(reader, reader, project, branch, whole)
+    let main = typed(reader, project, None)?;
+    let side = MainSide::read(reader, project, &main)?;
+    branch_diff_read(reader, reader, project, branch, whole, &side)
 }
 
-/// `branch_diff`, the branch's own tree read by `mine_by`: what reads it in passing does not have
-/// it kept.
+/// What every branch is held against of main: its tree typed, its names, and its cards' documents.
+/// The same for each branch of a list, so made once for them all — typing the tree and naming it
+/// go over every card of the project.
+struct MainSide<'a> {
+    main: &'a crate::model::Detail,
+    names: crate::export::Project<'a>,
+    /// Each card's document, by id.
+    docs: HashMap<String, Value>,
+    /// Each card's document as it is written, by id: what a branch's prints are of.
+    texts: HashMap<String, String>,
+    /// The cards and card ghosts, each by its own path.
+    entries: Vec<(&'a str, String)>,
+}
+
+impl<'a> MainSide<'a> {
+    fn read(
+        reader: &Reader,
+        project: &str,
+        main: &'a crate::model::Detail,
+    ) -> Result<MainSide<'a>, String> {
+        let names = crate::export::Project::new(main);
+        let docs: HashMap<String, Value> = own_rows(reader, "card_docs", project, "")?
+            .into_iter()
+            .filter(|r| !r.removed)
+            .filter_map(|r| r.doc.map(|d| (r.id, d)))
+            .collect();
+        let mut stmt = reader
+            .conn
+            .prepare_cached(
+                "SELECT id, doc FROM card_docs WHERE project_id = ? AND branch_id = '' AND removed = 0",
+            )
+            .map_err(crate::store::sql)?;
+        let texts: HashMap<String, String> = stmt
+            .query_map([project], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .map_err(crate::store::sql)?
+            .filter_map(|r| r.ok())
+            .filter_map(|(id, doc)| doc.map(|d| (id, d)))
+            .collect();
+        let entries: Vec<(&'a str, String)> = main
+            .schemas
+            .iter()
+            .chain(main.inner.iter())
+            .map(|c| (c.id.as_str(), names.full(c)))
+            .chain(
+                main.ghosts
+                    .iter()
+                    .map(|g| (g.id.as_str(), names.full_ghost(g))),
+            )
+            .collect();
+        Ok(MainSide {
+            main,
+            names,
+            docs,
+            texts,
+            entries,
+        })
+    }
+}
+
+/// `branch_diff`, against main as `side` holds it, the branch's own tree read by `mine_by`: what
+/// reads it in passing does not have it kept.
 fn branch_diff_read(
     reader: &Reader,
     mine_by: &Reader,
     project: &str,
     branch: &str,
     whole: bool,
+    side: &MainSide,
 ) -> Result<BranchDiff, String> {
-    let main = typed(reader, project, None)?;
+    let main = side.main;
+    let main_names = &side.names;
     let mine = typed(mine_by, project, Some(branch))?;
-    let main_names = crate::export::Project::new(&main);
     let my_names = crate::export::Project::new(&mine);
     let cards = own_rows(reader, "card_docs", project, branch)?;
     let sections = own_rows(reader, "section_docs", project, branch)?;
@@ -133,7 +197,9 @@ fn branch_diff_read(
     let printed_paths: HashMap<String, String> = {
         let mut stmt = reader
             .conn
-            .prepare("SELECT card_id, path FROM branch_prints WHERE branch_id = ? AND path <> ''")
+            .prepare_cached(
+                "SELECT card_id, path FROM branch_prints WHERE branch_id = ? AND path <> ''",
+            )
             .map_err(crate::store::sql)?;
         stmt.query_map([branch], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(crate::store::sql)?
@@ -146,7 +212,7 @@ fn branch_diff_read(
         .filter_map(|r| {
             r.base
                 .as_ref()
-                .map(|b| (r.id.as_str(), doc_path(b, &main_names)))
+                .map(|b| (r.id.as_str(), doc_path(b, main_names)))
         })
         .collect();
     let path_any = |id: &str| {
@@ -170,7 +236,7 @@ fn branch_diff_read(
             let path = row
                 .base
                 .as_ref()
-                .map(|b| doc_path(b, &main_names))
+                .map(|b| doc_path(b, main_names))
                 .or_else(|| main_names.named(&row.id));
             if let Some(p) = path {
                 out.removed.push(p);
@@ -198,7 +264,7 @@ fn branch_diff_read(
             .or(row.base.as_ref())
             .and_then(|d| d["id"].as_str())
             .unwrap_or(&row.id);
-        let names = if row.removed { &main_names } else { &my_names };
+        let names = if row.removed { main_names } else { &my_names };
         let path = names.directory.full_section(id);
         if row.removed {
             out.sections_removed.push(path);
@@ -215,7 +281,7 @@ fn branch_diff_read(
     // what the branch remembers of it.
     let mut stmt = reader
         .conn
-        .prepare("SELECT card_id, print, path FROM branch_prints WHERE branch_id = ?")
+        .prepare_cached("SELECT card_id, print, path FROM branch_prints WHERE branch_id = ?")
         .map_err(crate::store::sql)?;
     let printed: Vec<(String, String, String)> = stmt
         .query_map([branch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -236,7 +302,7 @@ fn branch_diff_read(
     let frozen: HashMap<String, Option<Value>> = {
         let mut stmt = reader
             .conn
-            .prepare("SELECT id, doc FROM branch_frozen WHERE project_id = ? AND branch_id = ? AND tbl = 'card_docs'")
+            .prepare_cached("SELECT id, doc FROM branch_frozen WHERE project_id = ? AND branch_id = ? AND tbl = 'card_docs'")
             .map_err(crate::store::sql)?;
         stmt.query_map([project, branch], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -246,26 +312,6 @@ fn branch_diff_read(
         .map(|(id, doc)| (id, doc.and_then(|d| serde_json::from_str(&d).ok())))
         .collect()
     };
-    let main_rows = own_rows(reader, "card_docs", project, "")?;
-    let main_docs: HashMap<&str, (&Value, String)> = main_rows
-        .iter()
-        .filter(|r| !r.removed)
-        .filter_map(|r| r.doc.as_ref().map(|d| (r.id.as_str(), (d, d.to_string()))))
-        .collect();
-    let mut stmt = reader
-        .conn
-        .prepare(
-            "SELECT id, doc FROM card_docs WHERE project_id = ? AND branch_id = '' AND removed = 0",
-        )
-        .map_err(crate::store::sql)?;
-    let main_texts: HashMap<String, String> = stmt
-        .query_map([project], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-        })
-        .map_err(crate::store::sql)?
-        .filter_map(|r| r.ok())
-        .filter_map(|(id, doc)| doc.map(|d| (id, d)))
-        .collect();
     let path_main = |id: &str| path_any(id);
     // A section main moved a card from or to: by its path in main, or as the branch has it.
     let section_main = |id: &str| {
@@ -275,25 +321,13 @@ fn branch_diff_read(
             my_names.directory.full_section(id)
         }
     };
-    // main's cards and card ghosts, each by its own path.
-    let main_entries: Vec<(&str, String)> = main
-        .schemas
-        .iter()
-        .chain(main.inner.iter())
-        .map(|c| (c.id.as_str(), main_names.full(c)))
-        .chain(
-            main.ghosts
-                .iter()
-                .map(|g| (g.id.as_str(), main_names.full_ghost(g))),
-        )
-        .collect();
-    for (id, full) in &main_entries {
+    for (id, full) in &side.entries {
         let full = full.clone();
-        let Some((now, _)) = main_docs.get(id) else {
+        let Some(now) = side.docs.get(*id) else {
             continue;
         };
         if let Some(base) = bases.get(id) {
-            if base == now {
+            if *base == now {
                 continue;
             }
             out.main_changed.push((
@@ -304,7 +338,7 @@ fn branch_diff_read(
             continue;
         } else if let Some(seen) = frozen.get(*id) {
             match seen {
-                Some(seen) if seen == *now => continue,
+                Some(seen) if seen == now => continue,
                 Some(seen) => out.main_changed.push((
                     full,
                     crate::diff::changes(seen, now, &path_main, Some(&section_main)),
@@ -312,7 +346,7 @@ fn branch_diff_read(
                 None => out.main_made.push(full),
             }
         } else if let Some(print) = prints.get(id) {
-            let text = main_texts.get(*id).cloned().unwrap_or_default();
+            let text = side.texts.get(*id).cloned().unwrap_or_default();
             if *print == crate::schema::print(&text) {
                 continue;
             }
@@ -322,7 +356,7 @@ fn branch_diff_read(
         }
         out.ids.main_moved.insert(id.to_string());
     }
-    let in_main: HashSet<&str> = main_entries.iter().map(|(id, _)| *id).collect();
+    let in_main: HashSet<&str> = side.entries.iter().map(|(id, _)| *id).collect();
     let mut gone: Vec<&str> = prints
         .keys()
         .chain(bases.keys())
@@ -334,7 +368,7 @@ fn branch_diff_read(
     for id in gone {
         out.ids.main_moved.insert(id.to_string());
         if let Some(base) = bases.get(id) {
-            out.main_removed.push(doc_path(base, &main_names));
+            out.main_removed.push(doc_path(base, main_names));
         } else if let Some(at) = printed_at.get(id).filter(|a| !a.is_empty()) {
             out.main_removed.push(at.to_string());
         } else {
@@ -539,9 +573,17 @@ pub(crate) fn verify_gone() -> String {
 pub(crate) fn branches_view(reader: &Reader, project: &str) -> Result<Value, String> {
     let make = || -> Result<(Value, usize), String> {
         let passing = reader.passing();
+        let branches = super::branches(reader.conn, project)?;
         let mut rows = Vec::new();
-        for (id, name) in super::branches(reader.conn, project)? {
-            let diff = branch_diff_read(reader, &passing, project, &id, false)?;
+        if branches.is_empty() {
+            let rows = Value::Array(rows);
+            let weight = crate::kept::weigh(&rows);
+            return Ok((rows, weight));
+        }
+        let main = typed(reader, project, None)?;
+        let side = MainSide::read(reader, project, &main)?;
+        for (id, name) in branches {
+            let diff = branch_diff_read(reader, &passing, project, &id, false, &side)?;
             let mut row = Map::new();
             row.insert("branch".into(), name.into());
             row.insert("changes".into(), diff.changes().into());

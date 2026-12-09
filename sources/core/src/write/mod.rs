@@ -30,18 +30,18 @@ pub use branches::{
     GROUP_BRANCH, RESULT_PREFIX, RESULT_WORD, is_branch_tree, parsed, valid_name,
     valid_section_name,
 };
-pub use bundle::{bundle, other_form};
+pub use bundle::{bundle, bundle_digest, other_form};
 pub use history::{
     Around, Author, Commit, Line, UndoConflict, UndoOne, around as history_around, author_said,
     commit_at as history_commit, commit_count as history_count, commits as history_of,
-    commits_before as history_before,
+    commits_after as history_after, commits_before as history_before,
 };
 pub(crate) use history::{insert_line, paths_over};
 pub use holds::{Batch, Hold, batch, holds as holds_on};
 pub use merge::{
     Change as MergeChange, Conflict as MergeConflict, Preview as MergePreview, Side as MergeSide,
     Take as MergeTake, UnitChange, WHOLE as MergeWhole, is_whole as merge_is_whole,
-    places_from_main as merge_places_from_main, unit_changes,
+    places_from_main as merge_places_from_main, unit_changes, unit_parts,
 };
 pub(crate) use projectfile::free_slug;
 pub use projectfile::{Landing, peek};
@@ -818,7 +818,9 @@ impl<'s> Tx<'s> {
         let rows: Vec<(String, String)> = {
             let mut stmt = self
                 .tx
-                .prepare("SELECT tbl, id FROM branch_frozen WHERE project_id = ? AND branch_id = ?")
+                .prepare_cached(
+                    "SELECT tbl, id FROM branch_frozen WHERE project_id = ? AND branch_id = ?",
+                )
                 .map_err(db)?;
             stmt.query_map(params![project, branch], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(db)?

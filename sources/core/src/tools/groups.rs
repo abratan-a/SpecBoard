@@ -181,7 +181,7 @@ fn trees(tree: &str) -> Vec<&str> {
 pub(crate) fn of_tree(conn: &Connection, project: &str, tree: &str) -> Result<Vec<Group>, String> {
     let mut seen: BTreeMap<(String, String), Option<Group>> = BTreeMap::new();
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT view, item, x, y, w, h, look FROM places WHERE project_id = ? AND branch_id = ? AND item_kind = 'group'",
         )
         .map_err(db)?;

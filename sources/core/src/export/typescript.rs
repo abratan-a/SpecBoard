@@ -38,13 +38,33 @@ impl Writer<'_, '_> {
         // A constant is the type: it narrows to one value.
         if let Some(fixed) = field.fixed() {
             let literal = ojson::pretty(&sorted(fixed));
-            return if field.is_array {
+            let text = if field.is_array {
                 format!("{literal}[]")
             } else {
                 literal
             };
+            return if field.is_nullable {
+                format!("{text} | null")
+            } else {
+                text
+            };
         }
-        let mut text = if field.is_ref() {
+        let several = field.is_ref() && field.is_union();
+        let mut text = if several {
+            let names: Vec<String> = crate::tools::unions::members(self.project, field)
+                .into_iter()
+                .map(|target| {
+                    let name = self.file.type_name(target);
+                    self.taken.insert(name.clone());
+                    name
+                })
+                .collect();
+            if names.is_empty() {
+                "unknown".to_string()
+            } else {
+                names.join(" | ")
+            }
+        } else if field.is_ref() {
             match field
                 .ref_schema_id
                 .as_deref()
@@ -86,9 +106,14 @@ impl Writer<'_, '_> {
         } else {
             scalar(&field.kind).to_string()
         };
-        let element = text.clone();
+        // A union's elements are each one of its shapes.
+        let element = if several && text.contains(" | ") {
+            format!("({text})")
+        } else {
+            text.clone()
+        };
         if field.is_array {
-            text = format!("{text}[]");
+            text = format!("{element}[]");
         }
         // The other types it also takes (`also`), after its own, in the order JSON Schema says them.
         let mut types = vec![text];
@@ -140,7 +165,7 @@ impl Writer<'_, '_> {
     }
 
     fn line(&mut self, field: &Field, path: &[String], indent: &str) -> String {
-        let doc = ident::doc_comment(&self.notes(field), indent);
+        let doc = ident::doc_comment_lines(&self.notes(field), &tags(field), indent);
         let kind = self.type_of(field, path);
         format!(
             "{doc}{indent}{}{}: {kind};",
@@ -155,6 +180,32 @@ impl Writer<'_, '_> {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// What a field's values are held to besides their type, as JSDoc's tags under JSON Schema's names (as
+/// tools that make a schema from TypeScript read them): its default, a number's range, a text's length
+/// (each element's, in an array) and an array's count.
+fn tags(field: &Field) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(default) = &field.default_value {
+        out.push(format!("@default {}", ojson::compact(&sorted(default))));
+    }
+    for (tag, given) in [("minimum", &field.minimum), ("maximum", &field.maximum)] {
+        if let Some(v) = given {
+            out.push(format!("@{tag} {v}"));
+        }
+    }
+    for (tag, given) in [
+        ("minLength", field.min_length),
+        ("maxLength", field.max_length),
+        ("minItems", field.min_items),
+        ("maxItems", field.max_items),
+    ] {
+        if let Some(v) = given {
+            out.push(format!("@{tag} {v}"));
+        }
+    }
+    out
 }
 
 /// The cards `file` holds, importing what they use from the other files.
@@ -220,8 +271,8 @@ pub fn build(project: &Project, file: &mut CodeFile) -> String {
         if let Some(union) = Union::of(card, project) {
             let mut branches = Vec::new();
             for value in &union.values {
-                let mut members: Vec<&Field> = union.shared.clone();
-                members.extend(union.by_value.get(value).cloned().unwrap_or_default());
+                let fields = union.branch(value);
+                let members: Vec<&Field> = fields.iter().map(|f| f.as_ref()).collect();
                 let inner = members
                     .iter()
                     .map(|f| writer.line(f, &[], "      "))
@@ -274,7 +325,7 @@ pub fn build(project: &Project, file: &mut CodeFile) -> String {
             ))
         }));
         parts.extend(head_notes.into_iter().map(Some));
-        let head = ident::doc_comment(&parts, "");
+        let head = ident::doc_comment_lines(&parts, &super::index_notes(card), "");
         blocks.push(format!(
             "{head}export interface {} {{\n{rendered}\n}}",
             ident::pascal(&card.name)

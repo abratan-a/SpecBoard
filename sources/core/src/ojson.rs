@@ -83,14 +83,20 @@ fn scalar_text(value: &Value) -> String {
     }
 }
 
-/// A number as SP prints a `Double`: integral and below 1e15 without a decimal point;
-/// otherwise the shortest text that reads back the same, in exponent form outside
-/// the range Swift writes plainly.
+/// A number: a whole one as it is written, every digit (a double holds those only up to 2^53);
+/// any other as `double` prints it.
 pub fn number(n: &Number) -> String {
-    let value = n.as_f64().unwrap_or(0.0);
-    double(value)
+    if let Some(whole) = n.as_i64() {
+        return whole.to_string();
+    }
+    if let Some(whole) = n.as_u64() {
+        return whole.to_string();
+    }
+    double(n.as_f64().unwrap_or(0.0))
 }
 
+/// A double as Swift prints one: integral and below 1e15 without a decimal point; otherwise the
+/// shortest text that reads back the same, in exponent form outside the range Swift writes plainly.
 pub fn double(value: f64) -> String {
     if !value.is_finite() {
         return "null".to_string();

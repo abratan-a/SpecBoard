@@ -408,7 +408,11 @@ pub(crate) fn put_checked(
             doc.get("kind").and_then(Value::as_str).unwrap_or_default(),
         ));
     }
+    let held_before = super::held::before(tx, scope, doc)?;
     tx.put_card(&scope.project, &scope.tree, doc)?;
+    // A shape's fields held to their types, its defaults and its indexes as the project is now.
+    super::held::require_held(tx, scope, doc, held_before.as_ref())?;
+    super::unions::require_no_variants(tx, scope, doc)?;
     // A flow's nodes join up: what is wrong is refused; what is only unfinished is said.
     let id = doc["id"].as_str().unwrap_or_default();
     if doc.get("kind").and_then(Value::as_str) == Some(crate::kinds::FRAME) {
@@ -971,8 +975,13 @@ pub(crate) fn edit_card(
     drop(project);
     drop(seen);
     put_checked(tx, scope, &doc)?;
-    // Its lines held to the kinds of line once it is written (its kind may be new).
-    if lines_written.is_some() || reworked || of_given.is_some() {
+    // Its lines held to the kinds of line once it is written (its kind may be new), and to its
+    // discriminator, which their `when` names.
+    if lines_written.is_some()
+        || reworked
+        || of_given.is_some()
+        || value.contains_key("discriminator")
+    {
         super::lines::require_fit(tx, scope, id)?;
     }
     // A data card's values held to its shape once they are written: those written, not those

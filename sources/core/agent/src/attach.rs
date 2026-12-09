@@ -162,13 +162,21 @@ fn start_one(place: &Place) -> Result<Value, String> {
         if let Some(said) = who(socket) {
             return Ok(said);
         }
-        // One that stopped as it started (its database refused, say) is said why, as it wrote it:
-        // the app shows it where it shows that the agent cannot be reached.
-        if let Ok(Some(status)) = child.try_wait()
-            && !status.success()
-            && let Some(why) = last_line(&place.log, begun_at)
-        {
-            return Err(place.start_failed(why));
+        match child.try_wait() {
+            // One that stopped as it started (its database refused, say) is said why, as it wrote
+            // it: the app shows it where it shows that the agent cannot be reached.
+            Ok(Some(status)) if !status.success() => {
+                if let Some(why) = last_line(&place.log, begun_at) {
+                    return Err(place.start_failed(why));
+                }
+            }
+            // One that found the lock held, with nothing answering at the socket: the daemon told
+            // to stop has let go of its socket but is not gone yet (it lets go of the lock as it
+            // ends). Started again until it is — or until the one another app started answers.
+            Ok(Some(_)) => {
+                child = command.spawn().map_err(|e| place.start_failed(e))?;
+            }
+            _ => {}
         }
         std::thread::sleep(Duration::from_millis(50));
     }

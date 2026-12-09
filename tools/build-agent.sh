@@ -2,8 +2,10 @@
 # Builds the agent that goes into the app (sources/core/agent): for macOS (an arm64-only executable) and
 # for Linux (x86_64, statically linked with musl). The Xcode build runs it (the app target's "Build the
 # agent" phase); the macOS one goes to the app's Contents/MacOS/specboard-agent, the Linux one to
-# Contents/Resources/specboard-agent-linux-x86_64 (an ELF file cannot be code-signed, so it does not go
-# in MacOS; the app's signature still seals it).
+# Contents/Resources/specboard-agent-linux-x86_64.gz (an ELF file cannot be code-signed, so it does not go
+# in MacOS; the app's signature still seals it). The Linux one is kept gzipped: under a quarter of its size in the
+# app, and sent to a host so (unpacked there with gzip -dc); beside it, .sha256 holds the digest of the
+# agent itself, which the app checks against the one on the host.
 #
 #   bash tools/build-agent.sh <place for the macOS agent> <place for the Linux agent>
 #
@@ -83,11 +85,16 @@ mv -f "$dest.incoming" "$dest"
 # deployment target that Xcode passes must not reach the Linux build.
 # When it is not built, what an earlier build left is removed, so that the app does not hold a stale one
 if [[ -z $linux ]]; then
-  rm -f "$linux_dest"
+  rm -f "$linux_dest" "${linux_dest%.gz}.sha256"
   exit 0
 fi
 env -u SDKROOT -u MACOSX_DEPLOYMENT_TARGET CARGO_PROFILE_RELEASE_STRIP=symbols PATH="$(dirname "$ZIG"):$(dirname "$(readlink -f "$CARGO")"):$PATH" \
   "$ZIGBUILD" build --quiet --release --locked -p specboard-agent --target "$linux_target"
 mkdir -p "$(dirname "$linux_dest")"
-cp -f "$CARGO_TARGET_DIR/$linux_target/release/specboard-agent" "$linux_dest.incoming"
+linux_built="$CARGO_TARGET_DIR/$linux_target/release/specboard-agent"
+# -n: no name or time in the header, so the same agent packs to the same bytes
+gzip -9 -n -c "$linux_built" > "$linux_dest.incoming"
+digest_dest="${linux_dest%.gz}.sha256"
+shasum -a 256 "$linux_built" | cut -d' ' -f1 > "$digest_dest.incoming"
 mv -f "$linux_dest.incoming" "$linux_dest"
+mv -f "$digest_dest.incoming" "$digest_dest"

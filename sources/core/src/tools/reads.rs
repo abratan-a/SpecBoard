@@ -337,17 +337,19 @@ const FROM_BOARD: &str = "from_board";
 /// `card_list`.
 const ACTIONS: &str = "actions";
 
-/// `include`: what to return of each card. When it is left out, a card read is given every part
-/// and a list what each card holds itself (`Projection::own`): where the cards sit and what points
-/// back at them weigh as much again over many cards, and are asked for by name. A list's
-/// `include: []` gives none of them. `places` (a goal's card map, `card_read` only) is not a part:
-/// with it alone, none of them.
+/// `include`: what to return of each card. Left out, a card read is given what the card holds
+/// itself (`Projection::own`), and a list each card's head with its description and tags and what
+/// its kind sums up to (`card_view`): where a card sits, what points back at it and where it is
+/// written out are worked out over the whole tree card by card and an implementer seldom needs
+/// them, and a list is for choosing the card to read, so the rest is asked for by name.
+/// `include: []` gives the head and the summary alone. `places` (a goal's card map, `card_read`
+/// only) is not a part: with it alone, none of them.
 fn projection(given: &Map<String, Value>, places: bool) -> Result<Projection, String> {
     let unnamed = || {
         if places {
-            Projection::everything()
-        } else {
             Projection::own()
+        } else {
+            Projection::of(&["descriptions".to_string(), "tags".to_string()])
         }
     };
     let Some(raw) = given.get("include").and_then(Value::as_array) else {
@@ -381,14 +383,10 @@ fn projection(given: &Map<String, Value>, places: bool) -> Result<Projection, St
             known = known.join(" / ")
         ));
     }
-    // An empty list asked of a list: none of the parts, each card by its path, kind and label — what an
-    // inventory of the project needs, at a fraction of the size.
+    // An empty list: none of the parts, each card by its head and summary — what an inventory of the
+    // project needs, at a fraction of the size.
     if items.is_empty() {
-        return Ok(if places {
-            unnamed()
-        } else {
-            Projection::none()
-        });
+        return Ok(Projection::none());
     }
     let parts: Vec<String> = items
         .into_iter()
@@ -396,6 +394,23 @@ fn projection(given: &Map<String, Value>, places: bool) -> Result<Projection, St
         .collect();
     Ok(Projection::of(&parts))
 }
+
+/// The kinds `as: markdown` reads, one list for the reading and for the refusal that names them: a
+/// document (a structdoc's item and a stackdoc's version too), a spec, a note, a table, a flow, a
+/// shape and a data card.
+const MARKDOWN_KINDS: [&str; 11] = [
+    "structdoc",
+    "freedoc",
+    "stackdoc",
+    "spec",
+    "note",
+    "table",
+    "flow",
+    "entity",
+    "value",
+    "enum",
+    crate::kinds::INSTANCE,
+];
 
 /// One path read (`get_schema` with `path`).
 /// The words `find` looks through in what `path` names when it has no body of its own (`read`,
@@ -917,7 +932,7 @@ pub(crate) fn card_read(store: &Store, args: &Args) -> Result<Output, String> {
             let asked = given
                 .get("include")
                 .and_then(Value::as_array)
-                .is_none_or(|keys| keys.is_empty() || keys.iter().any(|k| k == FROM_BOARD));
+                .is_none_or(|keys| keys.iter().any(|k| k == FROM_BOARD));
             let board = if asked && seen.named.tree != crate::store::BOARD {
                 Some(super::cross::board(&store.reader(), &seen.summary.id)?)
             } else {
@@ -1050,12 +1065,18 @@ pub(crate) fn card_read(store: &Store, args: &Args) -> Result<Output, String> {
                                     }),
                                     &card.id,
                                 )
-                            } else if !card.is_writing() {
+                            } else if !MARKDOWN_KINDS.contains(&card.kind.as_str()) {
                                 return Err(text!(
                                     "reads.markdown.cannotRead",
                                     card = project.full(card),
-                                    kind = card.kind
+                                    kind = card.kind,
+                                    kinds = crate::text::list(&MARKDOWN_KINDS)
                                 ));
+                            } else if let Some(text) = written.in_export_language(|| {
+                                crate::export::documents::shape_as_written(card, &project)
+                            }) {
+                                // A shape or a data card: the export's tables, its rules and lines.
+                                (project.full(card), text, &card.id)
                             } else {
                                 (
                                     project.full(card),
@@ -1845,7 +1866,7 @@ pub(crate) fn card_list(store: &Store, args: &Args) -> Result<Output, String> {
     let limit = given
         .get("limit")
         .and_then(Value::as_f64)
-        .map_or(20, |d| d.trunc() as i64);
+        .map_or(100, |d| d.trunc() as i64);
     if !(1..=200).contains(&limit) {
         return Err(text!("reads.limit.range", limit));
     }
@@ -2021,7 +2042,7 @@ fn symbol_list(
     let limit = given
         .get("limit")
         .and_then(Value::as_f64)
-        .map_or(20, |d| d.trunc() as i64);
+        .map_or(100, |d| d.trunc() as i64);
     if !(1..=200).contains(&limit) {
         return Err(text!("reads.limit.range", limit));
     }
@@ -2312,7 +2333,7 @@ pub(crate) fn project_size_of(
     let mut history = crate::write::chunks::sizes(conn, project, &order)?;
     {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT c.branch_id, SUM(octet_length(l.summary)) FROM commit_lines l JOIN commits c ON c.id = l.commit_id WHERE c.project_id = ? GROUP BY c.branch_id",
             )
             .map_err(crate::store::sql)?;

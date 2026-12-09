@@ -107,13 +107,16 @@ enum CardRenderer {
             ctx.setFillColor(theme.background.withAlphaComponent(0.55).cgColor)
             ctx.fillPath()
             let ink = GraphTheme.nodeInk("end").color(dark: theme.isDark)
-            let nameFont = Typeface.mono(13, .semibold)
-            let nameWidth = (schema.name as NSString).size(withAttributes: [.font: nameFont]).width
+            // As far as the name is drawn: cut short of the kind's word.
+            let word = headerKindWord(schema, temporary: temporary, ghost: ghost, section: section)
+            let kindWidth = (word as NSString).size(withAttributes: [.font: Typeface.system(10)]).width
+                + (mark.map { ceil(Self.markText($0, dark: theme.isDark).size().width) + 5 } ?? 0)
+            let struck = shownNameWidth(Self.nameWidth(ghost?.title ?? schema.name), room: width - 24, kindWidth: kindWidth)
             let midY = CardGeometry.headerHeight / 2
             ctx.setStrokeColor(ink.cgColor)
             ctx.setLineWidth(1.6)
             ctx.move(to: CGPoint(x: 10, y: midY))
-            ctx.addLine(to: CGPoint(x: min(width - 10, 14 + nameWidth), y: midY))
+            ctx.addLine(to: CGPoint(x: min(width - 10, 14 + struck), y: midY))
             ctx.strokePath()
             ctx.addPath(outline)
             ctx.setStrokeColor((selected ? theme.brass : ink).cgColor)
@@ -199,6 +202,16 @@ enum CardRenderer {
         return CGRect(x: 12, y: top, width: max(0, size.width - 24), height: max(0, size.height - top - 14))
     }
 
+    /// Where the strip saying a document goes on past `area` is drawn: over the foot of the page, but never over
+    /// fields drawn above it, when the page is shorter than the strip — the least height under fields keeps a cell
+    /// for it (`CardForm.leastHeight(underFields:)`). A document with only its header above has no such cell, and
+    /// its strip stays at the foot.
+    static func moreStripTop(_ area: CGRect) -> CGFloat {
+        let foot = area.maxY - CardGeometry.moreHeight + 2
+        let fieldsEnd = area.minY - 8
+        return fieldsEnd > CardGeometry.headerHeight ? max(foot, fieldsEnd) : foot
+    }
+
     /// The corner a writing card is dragged by to size it.
     static let gripSize: CGFloat = 14
 
@@ -257,6 +270,19 @@ enum CardRenderer {
         for row in content.rows {
             let rect = CGRect(x: body.minX + 1 + ways.gutter, y: y,
                               width: body.width - 2 - ways.gutter, height: CardGeometry.rowHeight)
+            if let change = row.change {
+                // What the branch did to the row: a bar of its colour at its left; one taken out said in red.
+                let tint: ChangeMark.Tint = change == .add ? .green : change == .change ? .yellow : .red
+                let ink = tint.nsColor(dark: theme.isDark)
+                ctx.setFillColor(ink.cgColor)
+                ctx.fill(CGRect(x: body.minX + 1, y: rect.minY + 2, width: 3, height: rect.height - 4))
+                if change == .remove, let step = row.step {
+                    text(step.text, in: CGRect(x: rect.minX + 12, y: rect.minY, width: rect.width - 24, height: rect.height),
+                         font: Typeface.mono(11, .regular), color: ink, centeredVertically: true)
+                    y += CardGeometry.rowHeight
+                    continue
+                }
+            }
             drawRow(row, schema: schema, rect: rect, theme: theme,
                     drawn: drawn, in: ctx)
             y += CardGeometry.rowHeight
@@ -305,9 +331,18 @@ enum CardRenderer {
         }
 
         ctx.addPath(outline)
-        ctx.setStrokeColor((selected ? theme.brass : theme.line2).cgColor)
-        ctx.setLineWidth(selected ? 2 : 1)
-        ctx.strokePath()
+        if let tint = frameTint(mark, selected: selected) {
+            // What the branch changed or made, told at a glance on a map of many cards.
+            ctx.setStrokeColor(tint.nsColor(dark: theme.isDark).cgColor)
+            ctx.setLineWidth(1.4)
+            ctx.setLineDash(phase: 0, lengths: [6, 4])
+            ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+        } else {
+            ctx.setStrokeColor((selected ? theme.brass : theme.line2).cgColor)
+            ctx.setLineWidth(selected ? 2 : 1)
+            ctx.strokePath()
+        }
 
         if schema.showsReviewDot { drawReviewDot(reviewDotRect(in: size), in: ctx) }
     }
@@ -324,10 +359,17 @@ enum CardRenderer {
     /// drawn as its document, whose lines leave from its header, for a line from the head, and for a row out
     /// of the window.
     static func codeRows(_ schema: SchemaNode, _ content: CardContent) -> [Int: [CodeReviewLine]] {
+        guard !content.document, !content.rows.isEmpty,
+              schema.codeReview.contains(where: { $0.isChanged && !$0.from.isEmpty }) else { return [:] }
+        return codeRows(schema, CardIndex(content))
+    }
+
+    /// The same, with the card's rows indexed already: the pointer over a card asks at each step.
+    static func codeRows(_ schema: SchemaNode, _ index: CardIndex) -> [Int: [CodeReviewLine]] {
+        let content = index.content
         guard !content.document, !content.rows.isEmpty else { return [:] }
         let changed = schema.codeReview.filter { $0.isChanged && !$0.from.isEmpty }
         guard !changed.isEmpty else { return [:] }
-        let index = CardIndex(content)
         var out: [Int: [CodeReviewLine]] = [:]
         for line in changed {
             guard let at = GraphEdges.nearestRow(index, line.from) else { continue }
@@ -397,9 +439,9 @@ enum CardRenderer {
         let moved = offset.x > 0.5 || offset.y > 0.5 || document.zoom > 1.01
         if offset.y > 0.5 { strip("↑", at: area.minY - 2) }
         if offset.y + area.height < shown.height - 1 {
-            strip(moved ? "↓" : L10n[.Diagram.cardDocumentMore], at: area.maxY - CardGeometry.moreHeight + 2)
+            strip(moved ? "↓" : L10n[.Diagram.cardDocumentMore], at: moreStripTop(area))
         } else if document.cut {
-            strip(L10n[.Diagram.cardDocumentCut], at: area.maxY - CardGeometry.moreHeight + 2)
+            strip(L10n[.Diagram.cardDocumentCut], at: moreStripTop(area))
         }
         if offset.x > 0.5 { tag("‹", CGRect(x: area.minX - 8, y: area.midY - 10, width: 14, height: 20)) }
         if offset.x + area.width < shown.width - 1 { tag("›", CGRect(x: area.maxX - 6, y: area.midY - 10, width: 14, height: 20)) }
@@ -441,8 +483,11 @@ enum CardRenderer {
                              + width(step.text, Typeface.mono(11, .regular))
                              + (step.detail.map { width($0, Typeface.system(10)) + 8 } ?? 0) + 30)
             } else if let item = row.field {
-                let trailing = item.type.isRef ? "→ " + (item.embeds ?? "") : item.type.rawValue
+                let reached = item.union != nil ? row.refTargetName : item.embeds
+                let trailing = item.type.isRef ? "→ " + (reached ?? "") : item.type.rawValue
                 widest = max(widest, indent + width(item.name + (item.isArray ? "[]" : ""), field) + width(trailing, type) + 36)
+            } else if let member = row.member {
+                widest = max(widest, indent + width(member, Typeface.mono(11.5, .semibold)) + width("value", type) + 36)
             } else if let value = row.value {
                 widest = max(widest, indent + width(value.value, field) + width(value.label, Typeface.system(11)) + 32)
             }
@@ -698,24 +743,16 @@ enum CardRenderer {
         // The kind badge is drawn from the right, so the Japanese label gets whatever
         // is left rather than pushing the badge off the card.
         let kindFont = Typeface.system(10)
-        let temporaryWord = temporary ? " · " + L10n[.Diagram.cardTemporary] : ""
-        let kindWord = (ghost?.broken == true ? brokenGhostWord
-            : section?.figure != nil ? SectionGhosts.actorWord
-            : SectionGhosts.isGhost(schema.id) ? SectionGhosts.kindWord
-            : FlowCardMap.isCard(schema.id) ? FlowNode.Vocabulary.label(schema.nodes.first?.kind ?? "")
-            : schema.kind == .custom ? ownKindWord(schema)
-            : schema.kind == .instance || schema.kind == .table ? instanceWord(schema)
-            : customKindWord(schema) ?? schema.kind.rawValue)
-            + temporaryWord
+        let kindWord = headerKindWord(schema, temporary: temporary, ghost: ghost, section: section)
         // What the open branch did to it: its letters in their colours, after the kind's name.
         let marked = mark.map { Self.markText($0, dark: theme.isDark) }
         let markWidth = marked.map { ceil($0.size().width) + 5 } ?? 0
         let kindWidth = (kindWord as NSString)
             .size(withAttributes: [.font: kindFont]).width + markWidth
-        // A ghost's title keeps to the room the badge leaves, cut at its end.
-        let nameRoom = ghost == nil ? nameWidth + 2 : min(nameWidth + 2, max(0, inset.width - kindWidth - 8))
+        // The name keeps to the room the kind's word leaves, cut at its end.
+        let shownWidth = shownNameWidth(nameWidth, room: inset.width, kindWidth: kindWidth)
         text(name,
-             in: CGRect(x: inset.minX, y: inset.minY, width: nameRoom, height: inset.height),
+             in: CGRect(x: inset.minX, y: inset.minY, width: shownWidth + 2, height: inset.height),
              font: nameFont, color: theme.ink, centeredVertically: true)
         if let marked {
             let size = marked.size()
@@ -736,12 +773,12 @@ enum CardRenderer {
         var right = inset.maxX - kindWidth - 8
         var label = schema.label
         if ghost == nil, let face = schema.listFace {
-            right = drawListHead(face, right: right, in: inset, after: inset.minX + nameWidth + 8, theme: theme)
+            right = drawListHead(face, right: right, in: inset, after: inset.minX + shownWidth + 8, theme: theme)
             // Its head's other fields after its name, as its label is.
             label = ([schema.label] + face.header.filter { !$0.chip }.map(\.text)).filter { !$0.isEmpty }
                 .joined(separator: " · ")
         }
-        let labelX = inset.minX + nameWidth + 10
+        let labelX = inset.minX + shownWidth + 10
         let labelWidth = right - labelX
         if ghost == nil, !label.isEmpty, labelWidth > 20 {
             text(label,
@@ -808,13 +845,35 @@ enum CardRenderer {
         guard !face.counts.isEmpty else { return nil }
         let right = inset.maxX - kindWidth - 8 - face.header.filter(\.chip).map { chipWidth($0.text) + 8 }.reduce(0, +)
         let width = ceil(countsText(face, theme: .dark).size().width)
-        guard right - width >= inset.minX + nameWidth(name) + 8 else { return nil }
+        let shown = shownNameWidth(nameWidth(name), room: inset.width, kindWidth: kindWidth)
+        guard right - width >= inset.minX + shown + 8 else { return nil }
         return CGRect(x: right - width, y: inset.minY, width: width, height: inset.height)
     }
 
     /// How wide a card's name is drawn in its header.
     static func nameWidth(_ name: String) -> CGFloat {
         (name as NSString).size(withAttributes: [.font: Typeface.mono(13, .semibold)]).width
+    }
+
+    /// How wide a name `width` wide is drawn in a header whose text area is `room` wide and whose kind's word
+    /// takes `kindWidth` at its right: cut short of the word, but never to fewer than four letters, so a
+    /// narrow card still says whose it is.
+    static func shownNameWidth(_ width: CGFloat, room: CGFloat, kindWidth: CGFloat) -> CGFloat {
+        min(width, max(nameWidth("MMMM"), room - kindWidth - 10))
+    }
+
+    /// The word a card's header ends with, at its right: what kind of card it is, or what a ghost or a section
+    /// ghost is.
+    static func headerKindWord(_ schema: SchemaNode, temporary: Bool, ghost: GhostLook?,
+                               section: SectionGhosts.Look?) -> String {
+        (ghost?.broken == true ? brokenGhostWord
+            : section?.figure != nil ? SectionGhosts.actorWord
+            : SectionGhosts.isGhost(schema.id) ? SectionGhosts.kindWord
+            : FlowCardMap.isCard(schema.id) ? FlowNode.Vocabulary.label(schema.nodes.first?.kind ?? "")
+            : schema.kind == .custom ? ownKindWord(schema)
+            : schema.kind == .instance || schema.kind == .table ? instanceWord(schema)
+            : customKindWord(schema) ?? schema.kind.rawValue)
+            + (temporary ? " · " + L10n[.Diagram.cardTemporary] : "")
     }
 
     /// A list's head, from `right` leftward: an enum's value as a chip, as a data row's type is, then the marks
@@ -883,6 +942,18 @@ enum CardRenderer {
         }
     }
 
+    /// The colour of the dashed frame a card is drawn in for what the open branch did to it: yellow for one it
+    /// changed, green for one it made; none for one main alone changed, one removed (drawn faded) and one picked
+    /// (the brass frame).
+    static func frameTint(_ mark: ChangeMark?, selected: Bool) -> ChangeMark.Tint? {
+        guard !selected else { return nil }
+        switch mark {
+        case .changed?, .changedBoth?: return .yellow
+        case .made?: return .green
+        default: return nil
+        }
+    }
+
     /// What the open branch did to a card, as its header says it after the kind's name: its letters,
     /// each in its colour on a light or a dark diagram.
     static func markText(_ mark: ChangeMark, dark: Bool) -> NSAttributedString {
@@ -938,6 +1009,22 @@ enum CardRenderer {
 
         if let symbol = row.symbol {
             drawSymbol(symbol, rect: rect, indent: indent, theme: theme, ctx: ctx)
+            return
+        }
+
+        // A union's member heading the member's fields under it: its name, and `value` on the right, in
+        // the colour of what is held inside.
+        if let member = row.member {
+            let word = "value"
+            let wordFont = Typeface.mono(10, .regular)
+            let wordWidth = (word as NSString).size(withAttributes: [.font: wordFont]).width
+            text(member,
+                 in: CGRect(x: rect.minX + indent, y: rect.minY,
+                            width: max(10, rect.width - indent - wordWidth - 24), height: rect.height),
+                 font: Typeface.mono(11.5, .semibold), color: theme.teal, centeredVertically: true)
+            text(word,
+                 in: CGRect(x: rect.maxX - wordWidth - 12, y: rect.minY, width: wordWidth, height: rect.height),
+                 font: wordFont, color: theme.teal, centeredVertically: true)
             return
         }
 
@@ -1025,22 +1112,31 @@ enum CardRenderer {
         if field.isPk {
             keyMark(in: CGRect(x: rect.minX + indent, y: rect.midY - 5, width: 10, height: 10), color: theme.brass)
         }
-        let nameWidth = min((name as NSString).size(withAttributes: [.font: nameFont]).width,
-                            rect.width - indent - keyRoom - typeWidth - 24)
+        let widths = rowWidths(name: (name as NSString).size(withAttributes: [.font: nameFont]).width,
+                               trailing: typeWidth, room: rect.width - indent - keyRoom - 24)
 
         text(name,
              in: CGRect(x: rect.minX + indent + keyRoom, y: rect.minY,
-                        width: max(10, nameWidth), height: rect.height),
+                        width: widths.name, height: rect.height),
              font: nameFont, color: nameColor, centeredVertically: true)
 
         // A self-reference shows ↺Name here rather than getting a line that loops
         // back to this very card — the loop costs a lot of space to say one thing.
         text(trailing,
-             in: CGRect(x: rect.maxX - typeWidth - 12, y: rect.minY,
-                        width: typeWidth, height: rect.height),
+             in: CGRect(x: rect.maxX - widths.trailing - 12, y: rect.minY,
+                        width: widths.trailing, height: rect.height),
              font: typeFont,
              color: isRef ? theme.brass : isNested ? theme.teal : theme.ink3,
              centeredVertically: true)
+    }
+
+    /// How wide a field's name and the text on its right (its type, a union's every member) are drawn in
+    /// `room`, each at most as wide as it is: what does not fit is cut at its end with …. The type gives
+    /// way first while the name has less than its share, so a long union does not hide the field's name.
+    static func rowWidths(name: CGFloat, trailing: CGFloat, room: CGFloat) -> (name: CGFloat, trailing: CGFloat) {
+        guard name + trailing > room else { return (name, trailing) }
+        let shown = max(0, min(trailing, room - min(name, room * 0.45)))
+        return (max(10, min(name, room - shown)), shown)
     }
 
     /// What a row says on its right-hand side.
@@ -1055,11 +1151,13 @@ enum CardRenderer {
             return field.type.isObject ? "object" : field.type.rawValue
         }
         // A loop back to this very card gets no line at all, and says so.
-        if field.embeds == schema.id { return "↺\(schema.name)" }
+        if field.union == nil, field.embeds == schema.id { return "↺\(schema.name)" }
 
         let name = row.refTargetName ?? L10n[.Diagram.cardNoRefTarget]
-        // No card, no line: the arrow would point at nothing, so it is left off.
-        let linked = field.embeds.map { drawn.contains($0) } ?? false
+        // No card, no line: the arrow would point at nothing, so it is left off. A union's, when a line
+        // reaches any of its members.
+        let reached = field.shapeIds
+        let linked = reached.contains { $0 != schema.id && drawn.contains($0) }
         return linked ? "→\(name)" : name
     }
 

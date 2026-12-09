@@ -125,22 +125,59 @@ impl Writer<'_, '_> {
         )
     }
 
+    /// Where a card's schema is, as a `$ref` names it.
+    fn refer(&self, id: &str) -> Option<String> {
+        match self.placement {
+            Some(p) => (p.refer)(id),
+            None => self.project.card(id).map(|c| {
+                format!(
+                    "./{}.schema.json",
+                    super::percent_encode(&super::folder_name(&c.name))
+                )
+            }),
+        }
+    }
+
+    /// A field of several shapes: one of them by the tag they hold (`oneOf`, the tag as
+    /// `x-discriminator`), else any of them; the other types it takes beside them, null too where
+    /// it may be, as the instance check takes them (an array's null is the array's).
+    fn union(&self, field: &Field) -> Map<String, Value> {
+        let members = crate::tools::unions::members(self.project, field);
+        let tag = crate::tools::unions::tag(&members).map(|(tag, _)| tag);
+        let refs: Vec<Value> = members
+            .iter()
+            .filter_map(|m| self.refer(&m.id))
+            .map(|r| json!({"$ref": r}))
+            .collect();
+        let key = if tag.is_some() { "oneOf" } else { "anyOf" };
+        let mut list = refs.clone();
+        if !field.is_array {
+            let others: Vec<String> = super::data::type_list("", &field.also, field.is_nullable)
+                .into_iter()
+                .filter(|t| !t.is_empty() && t != "object" && t != "array")
+                .collect();
+            if !others.is_empty() {
+                list.push(json!({"type": super::data::one_or_list(others)}));
+            }
+            if field.also.iter().any(|t| t == "array") {
+                list.push(json!({"type": "array", "items": {key: refs}}));
+            }
+        }
+        let mut out = Map::new();
+        out.insert(key.into(), Value::Array(list));
+        if let Some(tag) = tag {
+            out.insert("x-discriminator".into(), tag.into());
+        }
+        out
+    }
+
     fn leaf(&self, field: &Field) -> Value {
         let mut leaf = Map::new();
-        if field.is_ref() {
-            if let Some(id) = &field.ref_schema_id {
-                let reference = match self.placement {
-                    Some(p) => (p.refer)(id),
-                    None => self.project.card(id).map(|c| {
-                        format!(
-                            "./{}.schema.json",
-                            super::percent_encode(&super::folder_name(&c.name))
-                        )
-                    }),
-                };
-                if let Some(r) = reference {
-                    leaf.insert("$ref".into(), r.into());
-                }
+        if field.is_ref() && field.is_union() {
+            leaf = self.union(field);
+        } else if field.is_ref() {
+            if let Some(r) = field.ref_schema_id.as_deref().and_then(|id| self.refer(id)) {
+                leaf.insert("$ref".into(), r.into());
             }
         } else if field.is_object() {
             leaf.insert("type".into(), "object".into());
@@ -157,9 +194,20 @@ impl Writer<'_, '_> {
             }
         }
 
-        // A fixed value pins the field; the type stays for readers that ignore const.
+        // A fixed value pins the field, null too where it may be; the type stays for readers that
+        // ignore const and enum.
         if let Some(fixed) = field.fixed() {
-            leaf.insert("const".into(), sorted(fixed));
+            if field.is_nullable && !field.is_array {
+                leaf.insert("enum".into(), json!([sorted(fixed), null]));
+            } else {
+                leaf.insert("const".into(), sorted(fixed));
+            }
+        }
+        // A number's range, a text's length and patterns: each element's, in an array.
+        if !field.is_ref() && !field.is_object() {
+            for (key, value) in super::element_keywords(field) {
+                leaf.insert(key.into(), value);
+            }
         }
 
         if !field.is_array
@@ -169,8 +217,17 @@ impl Writer<'_, '_> {
             // Other types it takes: the types a list, an array of its type as `items`.
             let list = super::data::type_list(&t, &field.also, field.is_nullable);
             if list.iter().any(|x| x == "array") {
+                // An array of its own type: each element held as the value is.
                 let mut item = Map::new();
                 item.insert("type".into(), t.clone().into());
+                if !field.is_ref() && !field.is_object() {
+                    for (k, v) in scalar(&field.kind) {
+                        item.insert(k.into(), v.into());
+                    }
+                    for (key, value) in super::element_keywords(field) {
+                        item.insert(key.into(), value);
+                    }
+                }
                 leaf.insert("items".into(), Value::Object(item));
             }
             leaf.insert("type".into(), json!(list));
@@ -194,7 +251,7 @@ impl Writer<'_, '_> {
             let mut replaced = Map::new();
             replaced.insert("anyOf".into(), Value::Array(any));
             leaf = replaced;
-        } else if field.is_nullable && !field.is_array {
+        } else if field.is_nullable && !field.is_array && !field.is_union() {
             if let Some(Value::String(t)) = leaf.get("type").cloned() {
                 leaf.insert("type".into(), json!([t, "null"]));
             } else if let Some(Value::String(r)) = leaf.get("$ref").cloned() {
@@ -284,6 +341,10 @@ impl Writer<'_, '_> {
         } else {
             leaf
         };
+        // An array's count and the default: the whole field's.
+        for (key, value) in super::field_keywords(field) {
+            wrapped.insert(key.into(), value);
+        }
 
         if !field.rules.is_empty() {
             // uniqueBy over whole elements is native; the rest rides along as x-rules.
@@ -369,6 +430,12 @@ pub fn build(card: &Card, project: &Project, placement: Option<&Placement>) -> V
     writer.annotations(&writer.lines.head, &mut head);
     if !card.rules.is_empty() {
         head.insert("x-rules".into(), writer.rules(&card.rules));
+    }
+    if !card.indexes.is_empty() {
+        head.insert(
+            "x-indexes".into(),
+            crate::model::Index::list_json(&card.indexes),
+        );
     }
     if !card.absent_fields.is_empty() {
         head.insert(
@@ -463,8 +530,8 @@ pub fn build(card: &Card, project: &Project, placement: Option<&Placement>) -> V
             .values
             .iter()
             .map(|value| {
-                let mut members: Vec<&Field> = union.shared.clone();
-                members.extend(union.by_value.get(value).cloned().unwrap_or_default());
+                let fields = union.branch(value);
+                let members: Vec<&Field> = fields.iter().map(|f| f.as_ref()).collect();
                 let mut props = Map::new();
                 props.insert(
                     union.discriminator.clone(),

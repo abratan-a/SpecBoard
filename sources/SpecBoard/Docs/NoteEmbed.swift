@@ -13,9 +13,9 @@ import Foundation
 /// same diagram the export writes. The window draws no project's lines of its own.
 enum NoteEmbed {
 
-    /// What draws a diagram: the project's id, the tree it is read in, what `![[…]]` names, its
-    /// `|option`, and the section the note is in — the mermaid (a table's Markdown for a table), or why
-    /// it cannot be drawn. Set by the window when it has the core (`AppModel.start`).
+    /// What draws a diagram: the project's id, what `![[…]]` names, its `|option`, and the section the note is
+    /// in — the mermaid (a table's Markdown for a table), or why it cannot be drawn. The window's that shows the
+    /// note, in the tree it has open (`AppModel.embedDiagram`, `NoteEditor.refs`).
     typealias Source = (_ project: String, _ path: String, _ option: String?, _ section: String) -> Result<Drawn, Problem>
 
     /// What `![[…]]` puts in: a diagram, or a table (`table`).
@@ -35,13 +35,11 @@ enum NoteEmbed {
         var why: String
     }
 
-    static var source: Source?
-
     /// What a note sees: what is open — main, or what one branch sees.
     static func view(_ detail: ProjectDetail, for note: SchemaNode) -> ProjectDetail { detail }
 
     /// One `![[…]]` of `note`, drawn: a mermaid block, or a line saying why not.
-    static func block(_ ref: NoteText.Ref, of note: SchemaNode, in seen: ProjectDetail) -> String {
+    static func block(_ ref: NoteText.Ref, of note: SchemaNode, in seen: ProjectDetail, from source: Source?) -> String {
         let directory = seen.directory
         let drawn = source?(seen.project.id, ref.path, ref.option, directory.sectionId(of: note))
             ?? .failure(Problem(why: L10n[.Docs.embedNoProject]))
@@ -53,10 +51,10 @@ enum NoteEmbed {
     }
 
     /// The note's Markdown with each `![[…]]` drawn, and the rest left as written.
-    static func expand(_ body: String, of note: SchemaNode, in detail: ProjectDetail) -> String {
+    static func expand(_ body: String, of note: SchemaNode, in detail: ProjectDetail, from source: Source?) -> String {
         let seen = view(detail, for: note)
         return NoteText.transform(body) { ref in
-            ref.kind == .embed ? block(ref, of: note, in: seen) : nil
+            ref.kind == .embed ? block(ref, of: note, in: seen, from: source) : nil
         }
     }
 }
@@ -68,8 +66,7 @@ enum NoteEmbed {
 enum NoteValues {
 
     /// What puts the values in: the project's id, the paths, and the section the note is in — the
-    /// text of each path that puts one in. Set by the window when it has the core (`AppModel.start`).
+    /// text of each path that puts one in. The window's that shows the note, in the tree it has open
+    /// (`AppModel.insertedValues`, `NoteEditor.refs`).
     typealias Source = (_ project: String, _ paths: [String], _ section: String) -> [String: String]
-
-    static var source: Source?
 }

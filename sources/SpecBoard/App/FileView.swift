@@ -70,11 +70,15 @@ struct FileView: View {
                     .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else if isMarkdown {
                 ScrollView {
-                    MarkdownView(text: read.text, size: 13)
+                    MarkdownView(text: read.text, size: 13,
+                                 find: model.finds[card.id], found: { [model, id = card.id] in model.found(id, word: $0, count: $1, current: $2) })
                         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .overlay(alignment: .topTrailing) { FindBarView(model: model, card: card.id) }
             } else {
-                CodeTextView(read: read)
+                CodeTextView(read: read, find: model.finds[card.id],
+                             found: { [model, id = card.id] in model.found(id, word: $0, count: $1, current: $2) })
+                    .overlay(alignment: .topTrailing) { FindBarView(model: model, card: card.id) }
             }
         }
         .task(id: key) { load() }
@@ -119,6 +123,40 @@ struct FileText: Equatable {
         self.size = size
         self.cut = cut
         self.problem = problem
+    }
+
+    /// The core's answer as it is written: read in one pass, the runs (as many numbers as the text has
+    /// words) not turned into objects first.
+    nonisolated struct Answer: Decodable {
+        struct Focused: Decodable {
+            var from: Int
+            var to: Int
+            var line: Int?
+            var path: String?
+        }
+        var text: String?
+        var size: Int?
+        var cut: Bool?
+        var problem: String?
+        var language: String?
+        var classes: [String]?
+        var spans: [Int]?
+        var focus: Focused?
+        var focusProblem: String?
+        var highlightProblem: String?
+    }
+
+    init(_ answer: Answer) {
+        text = answer.text ?? ""
+        size = answer.size
+        cut = answer.cut ?? false
+        problem = answer.problem
+        language = answer.language
+        classes = answer.classes ?? []
+        spans = answer.spans ?? []
+        focus = answer.focus.map { Focus(from: $0.from, to: $0.to, line: $0.line ?? $0.from, path: $0.path ?? "") }
+        focusProblem = answer.focusProblem
+        highlightProblem = answer.highlightProblem
     }
 
     init(_ answer: [String: Any]) {

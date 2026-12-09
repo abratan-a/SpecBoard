@@ -7,6 +7,12 @@ import SwiftUI
 /// tinted with the accent.
 struct CodeTextView: NSViewRepresentable {
     var read: FileText
+    /// The find bar over the text (`FindState`); nil while none is open.
+    var find: FindState? = nil
+    /// What the text holds of the find bar's word: the word, how many, and the one in front.
+    var found: ((String, Int, Int) -> Void)? = nil
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
         CodeText.scrollView()
@@ -14,7 +20,36 @@ struct CodeTextView: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? CodeTextNSView else { return }
+        let before = view.shown?.text
         view.show(read)
+        context.coordinator.seek(find, in: view, textChanged: before != view.shown?.text, found: found)
+    }
+
+    /// What of the find bar the text was last marked with.
+    final class Coordinator {
+        var marked: (word: String, current: Int)?
+        var scrolled = 0
+
+        /// The text marked as the find bar asks: again when the word, the one in front or the text changes,
+        /// scrolled to only when the bar asks; the marks taken away when it closes.
+        func seek(_ find: FindState?, in view: CodeTextNSView, textChanged: Bool,
+                  found: ((String, Int, Int) -> Void)?) {
+            guard let find, !find.word.isEmpty else {
+                if marked != nil {
+                    marked = nil
+                    view.clearFind()
+                }
+                return
+            }
+            let scroll = find.scroll != scrolled
+            if !scroll, !textChanged, let marked, marked.word == find.word, marked.current == find.current { return }
+            scrolled = find.scroll
+            let said = view.find(find.word, current: find.current, scroll: scroll)
+            marked = (find.word, said.current)
+            let word = find.word
+            // Said once the view is updated: what it says changes the model the view is drawn from.
+            DispatchQueue.main.async { found?(word, said.count, said.current) }
+        }
     }
 }
 
@@ -77,6 +112,10 @@ enum CodeText {
         return out
     }
 
+    /// What a word found is shaded with, and the one in front.
+    static let hitColor = NSColor.systemYellow.withAlphaComponent(0.35)
+    static let currentHitColor = NSColor.systemYellow.withAlphaComponent(0.85)
+
     /// A scroll view holding the text view and its gutter.
     static func scrollView() -> NSScrollView {
         let scroll = NSScrollView()
@@ -124,6 +163,52 @@ final class CodeTextNSView: NSTextView {
     private(set) var starts: [Int] = [0]
     /// The lines tinted, as a range of the text.
     private(set) var tinted: NSRange?
+    /// Where the word asked for is in the text (`find`).
+    private(set) var hits: [NSRange] = []
+
+    /// The word found in the text, whatever the case, each shaded, the one in front (`current`, from 1) more —
+    /// and scrolled to when `scroll`, below the find bar over the top of the view.
+    func find(_ word: String, current: Int, scroll: Bool) -> (count: Int, current: Int) {
+        clearFind()
+        let text = string as NSString
+        guard !word.isEmpty, let layout = layoutManager else { return (0, 0) }
+        var found: [NSRange] = []
+        var at = 0
+        while at < text.length {
+            let range = text.range(of: word, options: .caseInsensitive, range: NSRange(location: at, length: text.length - at))
+            guard range.location != NSNotFound, range.length > 0 else { break }
+            found.append(range)
+            at = NSMaxRange(range)
+        }
+        hits = found
+        guard !found.isEmpty else { return (0, 0) }
+        let now = min(max(current, 1), found.count)
+        for (index, range) in found.enumerated() {
+            layout.addTemporaryAttribute(.backgroundColor, value: index + 1 == now ? CodeText.currentHitColor : CodeText.hitColor,
+                                         forCharacterRange: range)
+        }
+        if scroll, let container = textContainer {
+            layout.ensureLayout(for: container)
+            let glyphs = layout.glyphRange(forCharacterRange: found[now - 1], actualCharacterRange: nil)
+            let box = layout.boundingRect(forGlyphRange: glyphs, in: container)
+                .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+            let cover = FindBarView.cover
+            scrollToVisible(NSRect(x: box.minX, y: box.minY - cover, width: box.width, height: box.height + cover + 8))
+        }
+        return (found.count, now)
+    }
+
+    /// The words found no longer shaded.
+    func clearFind() {
+        hits = []
+        guard let layout = layoutManager else { return }
+        layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: (string as NSString).length))
+    }
+
+    /// Line `line` (from 1) as a range of the text.
+    func textRange(line: Int) -> NSRange {
+        CodeText.range(lines: line, line, starts: starts, length: (string as NSString).length) ?? NSRange(location: 0, length: 0)
+    }
 
     func show(_ read: FileText) {
         guard read != shown else { return }

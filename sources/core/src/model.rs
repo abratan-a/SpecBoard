@@ -4,13 +4,13 @@
 
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Detail {
     pub project: Project,
-    pub schemas: Vec<std::rc::Rc<Card>>,
+    pub schemas: Vec<std::sync::Arc<Card>>,
     #[serde(default)]
     pub relations: Vec<Relation>,
     #[serde(default)]
@@ -22,7 +22,7 @@ pub struct Detail {
     /// The cards put only inside a container (a flow's nodes), apart from the cards: named
     /// in their container, read by what reads containers, and nothing else counts them.
     #[serde(default)]
-    pub inner: Vec<std::rc::Rc<Card>>,
+    pub inner: Vec<std::sync::Arc<Card>>,
 }
 
 /// A card ghost: a shortcut a section holds to a card elsewhere, as
@@ -113,6 +113,8 @@ pub struct Card {
     /// An entity's or a value's list face (`specboard://SpecBoard/Docs/Design:CardKinds`「データの一覧の顔」):
     /// `{list, header}` on a data card's shape, `{text, note, mark, fold}` on an array element's.
     pub face: Option<Value>,
+    /// An entity's indexes over its fields.
+    pub indexes: Vec<Index>,
     pub enum_open: bool,
     pub sort_order: i64,
     pub fields: Vec<Field>,
@@ -407,6 +409,17 @@ pub struct Field {
     pub is_nullable: bool,
     /// A fixed value; none, or JSON null, for none.
     pub const_value: Option<Value>,
+    /// Its default: the value when none is written.
+    pub default_value: Option<Value>,
+    /// What its values are held to besides its type (`specboard://SpecBoard/Docs/Design:CardKinds`): a
+    /// number's lowest and highest, a text's fewest and most characters, an array's fewest and most
+    /// elements. An array's element is held to the first four.
+    pub minimum: Option<Value>,
+    pub maximum: Option<Value>,
+    pub min_length: Option<u64>,
+    pub max_length: Option<u64>,
+    pub min_items: Option<u64>,
+    pub max_items: Option<u64>,
     pub is_unique: bool,
     pub is_pk: bool,
     pub description: String,
@@ -418,11 +431,60 @@ pub struct Field {
     pub also: Vec<String>,
     pub sort_order: i64,
     pub children: Vec<Field>,
+    /// The shapes it is one of, when it is a union (`specboard://SpecBoard/Docs/Design:CardKinds`
+    /// 「形どうしの和」): each embedding line's card in the lines' order, and the discriminator's value
+    /// it is read for when the line says one. None for a field of one shape (`ref_schema_id`).
+    pub members: Vec<Member>,
+}
+
+/// One of the shapes a union field is: the card an embedding line reaches, and when it is the one.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Member {
+    pub schema_id: String,
+    pub when: Option<When>,
 }
 
 impl Field {
     pub fn is_ref(&self) -> bool {
         self.kind == "ref"
+    }
+    /// The cards whose shapes it is, in its lines' order: a union's members — one two lines reach
+    /// (for two values of the discriminator) once — else the one it embeds.
+    pub fn shapes(&self) -> impl Iterator<Item = &str> {
+        let one = self
+            .ref_schema_id
+            .as_deref()
+            .filter(|_| self.members.is_empty());
+        self.members
+            .iter()
+            .enumerate()
+            .filter(|(i, m)| {
+                !self.members[..*i]
+                    .iter()
+                    .any(|e| e.schema_id == m.schema_id)
+            })
+            .map(|(_, m)| m.schema_id.as_str())
+            .chain(one)
+    }
+    /// Whether its value is one of several shapes, or of one only for some values of its card's
+    /// discriminator (`when`).
+    pub fn is_union(&self) -> bool {
+        !self.members.is_empty()
+    }
+    /// The discriminator its lines' `when` names, when they say one.
+    pub fn when_field(&self) -> Option<&str> {
+        self.members
+            .iter()
+            .find_map(|m| m.when.as_ref())
+            .map(|w| w.field.as_str())
+    }
+    /// The card it is read as for a value of its card's discriminator, by its lines' `when`.
+    pub fn member_when(&self, value: &str) -> Option<&str> {
+        self.members
+            .iter()
+            .find(|m| m.when.as_ref().is_some_and(|w| w.equals == value))
+            .map(|m| m.schema_id.as_str())
     }
     pub fn is_object(&self) -> bool {
         self.kind == "object"
@@ -430,6 +492,34 @@ impl Field {
     /// Its fixed value, when it has one that is not null.
     pub fn fixed(&self) -> Option<&Value> {
         self.const_value.as_ref().filter(|v| !v.is_null())
+    }
+}
+
+/// An entity's index: the fields it is over, in its order (a nested one by its names joined with
+/// dots, as a rule names it), and whether no two cards may share their values.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Index {
+    pub fields: Vec<String>,
+    pub unique: bool,
+}
+
+impl Index {
+    /// Indexes as MCP and the exports write them: `[{fields, unique}]`, the unique only when it is.
+    pub fn list_json(indexes: &[Index]) -> Value {
+        Value::Array(
+            indexes
+                .iter()
+                .map(|index| {
+                    let mut out = Map::new();
+                    out.insert("fields".into(), index.fields.clone().into());
+                    if index.unique {
+                        out.insert("unique".into(), true.into());
+                    }
+                    Value::Object(out)
+                })
+                .collect(),
+        )
     }
 }
 
@@ -915,14 +1005,14 @@ pub fn typed_over(
     let said = |e: serde_json::Error| text!("model.error.read", e);
     let list = |key: &str| detail[key].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let passed = |id: &str| dirty.contains(id) || written.contains(id);
-    let taken = |entries: &[Value], kept: Vec<Rc<Card>>| -> Result<Vec<Rc<Card>>, String> {
-        let mut kept: VecDeque<Rc<Card>> = kept.into();
+    let taken = |entries: &[Value], kept: Vec<Arc<Card>>| -> Result<Vec<Arc<Card>>, String> {
+        let mut kept: VecDeque<Arc<Card>> = kept.into();
         entries
             .iter()
             .map(|v| {
                 let id = v["id"].as_str().unwrap_or_default();
                 if dirty.contains(id) {
-                    return Card::deserialize(v).map(Rc::new).map_err(said);
+                    return Card::deserialize(v).map(Arc::new).map_err(said);
                 }
                 while let Some(front) = kept.front() {
                     if front.id == id {
@@ -993,7 +1083,7 @@ pub fn typed_in_place(
                 return Err(text!("model.error.cardOrder"));
             }
             if dirty.contains(id) {
-                *card = Rc::new(Card::deserialize(entry).map_err(said)?);
+                *card = Arc::new(Card::deserialize(entry).map_err(said)?);
             }
         }
     }

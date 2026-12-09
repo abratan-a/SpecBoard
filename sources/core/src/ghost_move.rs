@@ -391,7 +391,7 @@ fn strip_sections(
 fn strip_history(conn: &Connection, project: &str) -> Result<(), String> {
     let kept: Vec<(String, String, String)> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT r.commit_id, r.row_id, r.before FROM commit_rows r JOIN commits c ON c.id = r.commit_id WHERE c.project_id = ? AND r.tbl = 'section_docs' AND r.before IS NOT NULL",
             )
             .map_err(sql)?;
@@ -471,7 +471,9 @@ fn record(
 /// Every project of the store moved.
 pub fn move_all(conn: &Connection) -> Result<(), String> {
     let projects: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM projects").map_err(sql)?;
+        let mut stmt = conn
+            .prepare_cached("SELECT id FROM projects")
+            .map_err(sql)?;
         stmt.query_map([], |r| r.get(0))
             .map_err(sql)?
             .collect::<Result<_, _>>()
@@ -511,7 +513,7 @@ pub fn move_project(conn: &Connection, project: &str) -> Result<(), String> {
         .map_err(sql)?;
     let branches: Vec<String> = {
         let mut stmt = conn
-            .prepare("SELECT id FROM branches WHERE project_id = ?")
+            .prepare_cached("SELECT id FROM branches WHERE project_id = ?")
             .map_err(sql)?;
         stmt.query_map([project], |r| r.get(0))
             .map_err(sql)?

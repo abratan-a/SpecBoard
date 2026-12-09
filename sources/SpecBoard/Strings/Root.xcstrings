@@ -3390,6 +3390,24 @@
           }
         }
       }
+    },
+    "window.titleProjects" : {
+      "comment" : "The name of a window showing the project list, in the Window menu and Mission Control.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Projects"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロジェクト一覧"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

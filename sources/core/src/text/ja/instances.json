@@ -11,6 +11,7 @@
   "instances.create.unkeyed": "{at} の要素の形には主キーが無いので、要素は添字（差し込む所）で作ります（例 {at}[0]）",
   "instances.create.valueDiffers": "{path} の value がパスの値と違います（値はパスから入るので、省けます）",
   "instances.create.valueNeeded": "{path} に置く値を value に書きます",
+  "instances.default.onWhen": "条件（when）で相手が決まる和のフィールドには既定値を書けません（どの相手かは、同じ形のフィールド {field} の値で決まります）",
   "instances.held.bareValues": "{base} の要素は値そのものなので、[=値] か添字で選びます",
   "instances.held.hasFields": "{base} の要素はフィールド（{names}）を持つので、[フィールド=値] か添字で選びます",
   "instances.held.noField": "{base} の要素にフィールド「{key}」はありません（フィールド: {names}）",
@@ -44,7 +45,13 @@
   "instances.write.noCard": "カードがありません",
   "instances.write.noValue": "{at} に値はありません",
   "instances.write.notObject": "{full}.{inner} の値はオブジェクトではないので、その中には書けません（先に {full}.{inner} を書きます）",
+  "instances.wrong.aboveMaximum": "{maximum} より大きい値です（{maximum} 以下）",
+  "instances.wrong.belowMinimum": "{minimum} より小さい値です（{minimum} 以上）",
+  "instances.wrong.memberMiss": "{name} では {at}: {why}",
+  "instances.wrong.memberMissHere": "{name} では {why}",
   "instances.wrong.noField": "形にこのフィールドがありません",
+  "instances.wrong.noMember": "和の相手（{names}）のどれにも合いません",
+  "instances.wrong.noTag": "タグ {tag} に {values} が要ります",
   "instances.wrong.notArray": "配列ではありません",
   "instances.wrong.notBool": "true か false ではありません",
   "instances.wrong.notDate": "日付の文字（YYYY-MM-DD）ではありません",
@@ -62,5 +69,9 @@
   "instances.wrong.nullNotAllowed": "null は書けません（null を許していません）",
   "instances.wrong.outOfBranch": "{d} が {branch} のときには書けません",
   "instances.wrong.outOfNoBranch": "{d} が （無し） のときには書けません",
-  "instances.wrong.pattern": "{value} は pattern {written} に合いません"
+  "instances.wrong.pattern": "{value} は pattern {written} に合いません",
+  "instances.wrong.tooFew": "{count} 個より少ない配列です（{count} 個以上）",
+  "instances.wrong.tooLong": "{count} 字より長い文字です（{count} 字以下）",
+  "instances.wrong.tooMany": "{count} 個より多い配列です（{count} 個以下）",
+  "instances.wrong.tooShort": "{count} 字より短い文字です（{count} 字以上）"
 }

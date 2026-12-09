@@ -48,7 +48,12 @@ fn places(core: &Core, section: &str) -> Value {
 }
 
 fn top_left(core: &Core, path: &str) -> Value {
-    ok(core, "card_read", json!({"target": path}))["topLeft"].clone()
+    ok(
+        core,
+        "card_read",
+        json!({"target": path, "value": {"include": ["at"]}}),
+    )["topLeft"]
+        .clone()
 }
 
 /// Three parts: B against A's right edge, C over both.

@@ -170,7 +170,9 @@ fn tree_id(tree: Tree) -> &'static str {
 /// at and goes when it is closed (`Tx::create_result_branch`).
 fn branches(conn: &Connection, project: &str) -> Result<Vec<String>, String> {
     let mut stmt = conn
-        .prepare("SELECT id FROM branches WHERE project_id = ? AND name NOT LIKE ? ORDER BY id")
+        .prepare_cached(
+            "SELECT id FROM branches WHERE project_id = ? AND name NOT LIKE ? ORDER BY id",
+        )
         .map_err(sql)?;
     let rows = stmt
         .query_map(
@@ -430,7 +432,7 @@ fn rewrite_copies(
 ) -> Result<(), String> {
     shared(conn, project, id)?;
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT branch_id, doc, base FROM section_docs WHERE project_id = ? AND id = ? AND branch_id NOT IN ('', ?)",
         )
         .map_err(sql)?;
@@ -490,7 +492,7 @@ fn made_inside(
         let seen = compose(conn, project, &branch)?;
         let inside = subtree(&seen, id);
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id FROM section_docs WHERE project_id = ? AND branch_id = ? AND base IS NULL AND removed = 0",
             )
             .map_err(sql)?;

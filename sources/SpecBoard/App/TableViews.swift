@@ -15,7 +15,7 @@ struct TableEditor: View {
     /// The table's cells that name a card (a column's `show: "link"`), links as a body's paths are.
     private var cellRefs: MarkdownRefs? {
         model.detail.map { detail in
-            var refs = NoteEditor.refs(card, detail, outside: model.isBoardOpen ? model.outsideDetail : nil) {
+            var refs = NoteEditor.refs(card, detail, model: model, outside: model.isBoardOpen ? model.outsideDetail : nil) {
                 model.open(path: $0, from: $1)
             }
             refs.placesOnly = true
@@ -37,6 +37,8 @@ struct TableEditor: View {
             .font(.app(11))
             .padding(.horizontal, 14).padding(.vertical, 8)
             Divider()
+            // Compared: what changed is listed in the property panel, the band's arrows going through it.
+            CompareBand(model: model, card: card)
             if let shape {
                 HStack(alignment: .top, spacing: 0) {
                     ScrollView {
@@ -242,7 +244,7 @@ extension TableEditor {
         func walk(_ fields: [FieldNode], _ prefix: String, _ depth: Int) {
             for field in fields {
                 let path = prefix + PathText.quote(field.name)
-                let (inner, _) = InstanceRows.element(field, lookup: lookup)
+                let inner = InstanceRows.shapeFields(field, lookup: lookup)
                 if field.isArray {
                     if inner.isEmpty { out.append(path + "[]") } else { out.append(path) }
                     if depth < 4 { walk(inner, path + "[].", depth + 1) }
@@ -266,8 +268,7 @@ extension TableEditor {
                 if field.isArray {
                     out.append(path)
                 } else if depth < 4 {
-                    let (inner, _) = InstanceRows.element(field, lookup: lookup)
-                    walk(inner, path + ".", depth + 1)
+                    walk(InstanceRows.shapeFields(field, lookup: lookup), path + ".", depth + 1)
                 }
             }
         }

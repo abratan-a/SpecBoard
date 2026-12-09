@@ -574,7 +574,7 @@ fn rename_own_lines(conn: &Connection, project: &str) -> Result<Vec<crate::text:
     };
     let all: Vec<(String, String, Option<String>, Option<String>)> = {
         let mut stmt = conn
-            .prepare("SELECT branch_id, id, doc, base FROM card_docs WHERE project_id = ?")
+            .prepare_cached("SELECT branch_id, id, doc, base FROM card_docs WHERE project_id = ?")
             .map_err(sql)?;
         stmt.query_map([project], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -631,7 +631,9 @@ fn rename_own_lines(conn: &Connection, project: &str) -> Result<Vec<crate::text:
 /// Every project of the store moved.
 pub fn move_all(conn: &Connection) -> Result<(), String> {
     let projects: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM projects").map_err(sql)?;
+        let mut stmt = conn
+            .prepare_cached("SELECT id FROM projects")
+            .map_err(sql)?;
         stmt.query_map([], |r| r.get(0))
             .map_err(sql)?
             .collect::<Result<_, _>>()
@@ -714,7 +716,7 @@ pub fn move_project(conn: &Connection, project: &str) -> Result<(), String> {
     let renamed = rename_own_lines(conn, project)?;
     let branches: Vec<String> = {
         let mut stmt = conn
-            .prepare("SELECT id FROM branches WHERE project_id = ? ORDER BY id")
+            .prepare_cached("SELECT id FROM branches WHERE project_id = ? ORDER BY id")
             .map_err(sql)?;
         stmt.query_map([project], |r| r.get(0))
             .map_err(sql)?
@@ -810,7 +812,7 @@ pub fn move_project(conn: &Connection, project: &str) -> Result<(), String> {
     for branch in &branches {
         let prints: Vec<(String, String)> = {
             let mut stmt = conn
-                .prepare("SELECT card_id, print FROM branch_prints WHERE branch_id = ?")
+                .prepare_cached("SELECT card_id, print FROM branch_prints WHERE branch_id = ?")
                 .map_err(sql)?;
             stmt.query_map([branch], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(sql)?
@@ -1237,7 +1239,7 @@ fn move_tree(
     // Where the nodes sat: their boxes on the flow's card map.
     let boxes: Vec<(String, String)> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT view, item FROM places WHERE project_id = ? AND branch_id = ? AND item_kind = 'node'",
             )
             .map_err(sql)?;
@@ -1314,7 +1316,7 @@ fn history(conn: &Connection, project: &str) -> Result<Vec<KeptRow>, String> {
 fn history_full(conn: &Connection, project: &str) -> Result<Vec<Kept>, String> {
     let kept: Vec<(String, String, String, i64, String)> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT r.commit_id, r.row_id, c.branch_id, c.seq, r.before FROM commit_rows r JOIN commits c ON c.id = r.commit_id WHERE c.project_id = ? AND r.tbl = 'card_docs' AND r.before IS NOT NULL ORDER BY c.branch_id, c.seq",
             )
             .map_err(sql)?;
@@ -1386,7 +1388,7 @@ fn move_history(
                 }
                 None => {
                     let mut stmt = conn
-                        .prepare(
+                        .prepare_cached(
                             "SELECT id FROM card_docs WHERE project_id = ? AND branch_id = ? AND section_id = ?",
                         )
                         .map_err(sql)?;
@@ -1455,7 +1457,7 @@ fn move_history(
     }
     let sections: HashMap<String, String> = {
         let mut stmt = conn
-            .prepare("SELECT id, doc FROM card_docs WHERE project_id = ? AND branch_id = ''")
+            .prepare_cached("SELECT id, doc FROM card_docs WHERE project_id = ? AND branch_id = ''")
             .map_err(sql)?;
         let all: Vec<(String, Option<String>)> = stmt
             .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))

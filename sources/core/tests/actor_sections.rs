@@ -529,7 +529,7 @@ fn actor_sections_and_marks_go_through_the_project_file() {
         .unwrap()
         .to_string();
     let file: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(file["version"], 35);
+    assert_eq!(file["version"], 37);
 
     let again = Core::create(common::place("again.sqlite")).unwrap();
     let read = op(&again, json!({"op": "project_file_read", "text": text}));
@@ -545,7 +545,7 @@ fn actor_sections_and_marks_go_through_the_project_file() {
 
     // A file written by an app newer than this one is refused as one.
     let mut newer = file.clone();
-    newer["version"] = 36.into();
+    newer["version"] = 38.into();
     let later = Core::create(common::place("later.sqlite")).unwrap();
     let refused = op(
         &later,

@@ -1438,7 +1438,7 @@
   {
     "name": "card_list",
     "title": "カードを集める",
-    "description": "value のキーで絞ったカードを集めます（作業ディレクトリのファイルは section か kind: file で、その中のシンボルは kind: symbol で。of・name で絞る）（AND。何も無ければプロジェクト全体を limit まで）。query は並べる代わりに探します。カードゴーストはカードのあとに、コンテナの中のカードは in かノードの種類の kind のときコンテナのすぐあとに並びます。goal・task は issue の一覧のように fields と in で絞れ、goal は番号の順に progress（done・of）を添えます。implementation で、実装に結んでいない仕様と関数（none）、コードが変わった・記録していない、作業ディレクトリへ引いた線（実装・テストの関数など）のあるカード（changed・unrecorded。body: false で data と本文を省く）を集めます。",
+    "description": "value のキーで絞ったカードを集めます（作業ディレクトリのファイルは section か kind: file で、その中のシンボルは kind: symbol で。of・name で絞る）（AND。何も無ければプロジェクト全体を limit まで）。query は並べる代わりに探します。カードゴーストはカードのあとに、コンテナの中のカードは in かノードの種類の kind のときコンテナのすぐあとに並びます。goal・task は issue の一覧のように fields と in で絞れ、goal は番号の順に並びます。implementation で、実装に結んでいない仕様と関数（none）、コードが変わった・記録していない、作業ディレクトリへ引いた線（実装・テストの関数など）のあるカード（changed・unrecorded。body: false で data と本文を省く）を集めます。",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1623,11 +1623,11 @@
                   "used_by"
                 ]
               },
-              "description": "返す項目（省略でカードが自分で持つもの。at・ref_by・used_by は指定したときだけ。[] でパス・種類・表示名だけ）。ref_to は refersTo（線が出る所 → 指す先）、ref_by は referencedBy、used_by は影響する flow と言及しているノート、at は場所（マス）、actions は goal・task のアクション"
+              "description": "返す項目（省略で 1 枚ずつの頭（パス・rev・種類・表示名・説明・タグ）と種類の要約（fieldCount・valueCount・of、goal・task は本文のほかの値と progress）。ほかは指定したときだけ。[] で説明とタグも外す）。ref_to は refersTo（線が出る所 → 指す先）、ref_by は referencedBy、used_by は影響する flow と言及しているノート、at は場所（マス）、actions は goal・task のアクション"
             },
             "limit": {
               "type": "integer",
-              "description": "返す最大件数。1〜200、既定 20（query は 1〜1000、既定 100）"
+              "description": "返す最大件数。1〜200、既定 100（query は 1〜1000、既定 100）"
             },
             "query": {
               "type": "string",
@@ -1643,7 +1643,7 @@
             },
             "body": {
               "type": "boolean",
-              "description": "false で本文を返さない（パス・rev・フィールドだけ。大きな本文のカードが並ぶ一覧で件数が削られるのを避ける）。データ（instance）の data も本文として返さない（implementation で codeReview だけを読むとき）。既定は本文つき。query と一緒なら、当たった所の抜き出し（excerpt）を外す（at・where だけ）"
+              "description": "include に fields があるとき、false で本文を返さない。大きな本文で一覧の件数が削られるのを避ける。データ（instance）の data も本文として返さない（implementation で codeReview だけを読むとき）。既定は本文つき。query と一緒なら、当たった所の抜き出し（excerpt）を外す（at・where だけ）"
             },
             "of": {
               "type": "string",
@@ -1785,7 +1785,7 @@
                   "groups"
                 ]
               },
-              "description": "返す項目（省略で全部）。ref_to は refersTo（線が出る所 → 指す先）、ref_by は referencedBy（指している所）、used_by は影響する flow と言及しているノート、at は場所（topLeft・bottomRight・size（描く箱）と、書いたサイズがあれば ownSize（{w} か {w, h}）。マス）、places は goal のコンテンツマップの箱、groups は goal・コンテナのカードマップのグループ（section_read の groups と同じ形式）、from_board は fromBoard、actions は goal・task のアクション（今使えるか）"
+              "description": "返す項目（省略でカードが自分で持つものと fromBoard・review・codeReview。at・ref_by・used_by・exports は指定したときだけ。[] で頭と要約だけ）。ref_to は refersTo（線が出る所 → 指す先）、ref_by は referencedBy、used_by は影響する flow と言及しているノート、at は場所（topLeft・bottomRight・size（描く箱）と、書いたサイズがあれば ownSize（{w} か {w, h}）。マス）、places は goal のコンテンツマップの箱、groups は goal・コンテナのカードマップのグループ、from_board は fromBoard、actions は goal・task の今使えるアクション"
             }
           }
         }
@@ -1951,7 +1951,7 @@
               "enum": [
                 "markdown"
               ],
-              "description": "ドキュメント（バージョン・項目のパスならそのバージョン・項目）・note・flow（ノードまで）・表を Markdown 1 本で返す（本文の [[ ]] と図の ![[ ]] は書いたまま、表の ![[ ]] だけ表に開く）"
+              "description": "ドキュメント（バージョン・項目のパスならそのバージョン・項目）・spec・note・flow（ノードまで）・表・形・データを Markdown 1 本で返す（本文の [[ ]] と図の ![[ ]] は書いたまま、表の ![[ ]] だけ表に開く）"
             },
             "lines": {
               "type": "object",
@@ -2097,7 +2097,7 @@
         },
         "value": {
           "type": "object",
-          "description": "読み方。省くと書くときと同じ形式（fields は入れ子まで点でつないだ名前）と form・rev。{include:[fields|connections|ref_to|ref_by|used_by|at|places|…]} で返す項目、{find, context} で本文を探す、{lines:{from, to}} で本文の一部。{as: \"markdown\"} ドキュメント（項目のパスならその項目）・note・flow を Markdown 1 つ（markdown）、{as: \"impact\"} 変えたときに影響する所、{as: \"diagram\", depth, direction, …} 図（mermaid）、{as: \"picture\"} その PNG、{as: \"lineKinds\", to, from} 引ける線の種類、{as: \"exists\"} パスが解決するか、{as: \"context\"} goal か task の材料（仕様・形・コード）。target は配列や、enum の値（Schemas:Status.paid）・process のステップ（….save.steps[1]）でもよい"
+          "description": "読み方。省くと書くときと同じ形式（fields は入れ子まで点でつないだ名前）と form・rev。{include:[fields|connections|ref_to|ref_by|used_by|at|places|…]} で返す項目、{find, context} で本文を探す、{lines:{from, to}} で本文の一部。{as: \"markdown\"} ドキュメント（項目のパスならその項目）・spec・note・表・flow・形・データを Markdown 1 つ（markdown）、{as: \"impact\"} 変えたときに影響する所、{as: \"diagram\", depth, direction, …} 図（mermaid）、{as: \"picture\"} その PNG、{as: \"lineKinds\", to, from} 引ける線の種類、{as: \"exists\"} パスが解決するか、{as: \"context\"} goal か task の材料（仕様・形・コード）。target は配列や、enum の値（Schemas:Status.paid）・process のステップ（….save.steps[1]）でもよい"
         }
       },
       "required": [
@@ -2253,6 +2253,33 @@
                       ]
                     },
                     "description": "本来の型のほかに受ける JSON の型"
+                  },
+                  "default": {
+                    "description": "既定値（JSON。フィールドが受ける値だけ。const とは一緒に書けない）。null で外す"
+                  },
+                  "minimum": {
+                    "type": "number",
+                    "description": "値の下限（含む。int・float・decimal。配列は要素ごと）。null で外す"
+                  },
+                  "maximum": {
+                    "type": "number",
+                    "description": "値の上限（含む。int・float・decimal。配列は要素ごと）。null で外す"
+                  },
+                  "minLength": {
+                    "type": "integer",
+                    "description": "字数の下限（string・text・url・email。配列は要素ごと）。null で外す"
+                  },
+                  "maxLength": {
+                    "type": "integer",
+                    "description": "字数の上限（string・text・url・email。配列は要素ごと）。null で外す"
+                  },
+                  "minItems": {
+                    "type": "integer",
+                    "description": "配列の個数の下限（配列のフィールドだけ）。null で外す"
+                  },
+                  "maxItems": {
+                    "type": "integer",
+                    "description": "配列の個数の上限（配列のフィールドだけ）。null で外す"
                   }
                 },
                 "required": [
@@ -2327,7 +2354,7 @@
                   },
                   "fields": {
                     "type": "object",
-                    "description": "線の種類が決めるフィールド（points は cardinality・when・discriminatedBy・discriminatorField）"
+                    "description": "線の種類が決めるフィールド（points は cardinality・when・discriminatedBy・discriminatorField、embed は when）"
                   }
                 },
                 "required": [
@@ -2474,7 +2501,7 @@
             },
             "data": {
               "type": "object",
-              "description": "データ（instance）の値: 形と同じ入れ子の JSON（キーはフィールドの名前、配列のフィールドは配列）。形の型・固定の値・列挙と rules の pattern で確かめ、合わない値はエラーにする。必須の値が無ければ warnings"
+              "description": "データ（instance）の値: 形と同じ入れ子の JSON（キーはフィールドの名前、配列のフィールドは配列）。形の型・固定の値・列挙・範囲・長さ・個数と rules の pattern で確かめ、合わない値はエラーにする。必須の値が無ければ warnings"
             },
             "rules": {
               "type": "array",
@@ -2769,6 +2796,29 @@
             "alt": {
               "type": "string",
               "description": "image が何の画像か"
+            },
+            "indexes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "フィールドの名前（1 つ以上、インデックスの並びのとおり。入れ子は a.b）"
+                  },
+                  "unique": {
+                    "type": "boolean",
+                    "description": "true で一意のインデックス"
+                  }
+                },
+                "required": [
+                  "fields"
+                ]
+              },
+              "description": "entity のインデックス（丸ごと置き換え）: [{fields, unique}]。フィールド 1 つの一意はフィールドの unique で書く"
             }
           }
         }
@@ -2859,6 +2909,33 @@
                 ]
               },
               "description": "本来の型のほかに受ける JSON の型"
+            },
+            "default": {
+              "description": "既定値（JSON。フィールドが受ける値だけ。const とは一緒に書けない）。null で外す"
+            },
+            "minimum": {
+              "type": "number",
+              "description": "値の下限（含む。int・float・decimal。配列は要素ごと）。null で外す"
+            },
+            "maximum": {
+              "type": "number",
+              "description": "値の上限（含む。int・float・decimal。配列は要素ごと）。null で外す"
+            },
+            "minLength": {
+              "type": "integer",
+              "description": "字数の下限（string・text・url・email。配列は要素ごと）。null で外す"
+            },
+            "maxLength": {
+              "type": "integer",
+              "description": "字数の上限（string・text・url・email。配列は要素ごと）。null で外す"
+            },
+            "minItems": {
+              "type": "integer",
+              "description": "配列の個数の下限（配列のフィールドだけ）。null で外す"
+            },
+            "maxItems": {
+              "type": "integer",
+              "description": "配列の個数の上限（配列のフィールドだけ）。null で外す"
             }
           },
           "required": [
@@ -3569,7 +3646,7 @@
                       },
                       "fields": {
                         "type": "object",
-                        "description": "線の種類が決めるフィールド（points は cardinality・when・discriminatedBy・discriminatorField）"
+                        "description": "線の種類が決めるフィールド（points は cardinality・when・discriminatedBy・discriminatorField、embed は when）"
                       }
                     },
                     "required": [
@@ -3608,7 +3685,7 @@
                       },
                       "fields": {
                         "type": "object",
-                        "description": "線の種類が決めるフィールド（points は cardinality・when・discriminatedBy・discriminatorField）"
+                        "description": "線の種類が決めるフィールド（points は cardinality・when・discriminatedBy・discriminatorField、embed は when）"
                       }
                     }
                   },
@@ -4188,6 +4265,32 @@
             "alt": {
               "type": "string",
               "description": "image が何の画像か"
+            },
+            "indexes": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "フィールドの名前（1 つ以上、インデックスの並びのとおり。入れ子は a.b）"
+                  },
+                  "unique": {
+                    "type": "boolean",
+                    "description": "true で一意のインデックス"
+                  }
+                },
+                "required": [
+                  "fields"
+                ]
+              },
+              "description": "entity のインデックス（丸ごと置き換え、null で外す）: [{fields, unique}]。フィールド 1 つの一意はフィールドの unique で書く"
             }
           }
         }
@@ -4282,6 +4385,51 @@
                 ]
               },
               "description": "本来の型のほかに受ける JSON の型"
+            },
+            "default": {
+              "description": "既定値（JSON。フィールドが受ける値だけ。const とは一緒に書けない）。null で外す"
+            },
+            "minimum": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "値の下限（含む。int・float・decimal。配列は要素ごと）。null で外す"
+            },
+            "maximum": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "値の上限（含む。int・float・decimal。配列は要素ごと）。null で外す"
+            },
+            "minLength": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "description": "字数の下限（string・text・url・email。配列は要素ごと）。null で外す"
+            },
+            "maxLength": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "description": "字数の上限（string・text・url・email。配列は要素ごと）。null で外す"
+            },
+            "minItems": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "description": "配列の個数の下限（配列のフィールドだけ）。null で外す"
+            },
+            "maxItems": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "description": "配列の個数の上限（配列のフィールドだけ）。null で外す"
             }
           }
         }
@@ -6621,7 +6769,7 @@
   {
     "name": "inspection_list",
     "title": "インスペクションの一覧",
-    "description": "ツリーのインスペクションで見つかったものを 1 件ずつ id で返します（branch にツリー。省けば main）。hint は壊れたパスの近いものです。件はグループの順、グループの中は見つかった順に並びます。済んだカード（完了・打ち切りの goal、済みの task）とその中のカードで見つかった件は、記録なので直すもののグループでも情報（info）に数え、kind: info が付きます。counts はツリーの全体の fix（直すもの）・info（設計どおりでも出る情報）・accepted（設計どおりのマークを付けたもの）の数、groups は件のあるグループごとの kind（fix か info）・label（見出し）・count（マークの無い件の数）・info（count のうち情報に数えた件の数。直すもののグループ）・accepted（マークの付いた件の数）で、どちらも絞る前の全体です。直すもののグループは brokenPaths（解決しないパス）・missingFolders（作業ディレクトリのセクションの、このマシンで読んだ中に無いフォルダに置いたメモ）・ambiguousPointers（候補が 2 つ以上で、選ぶ手がかり when・discriminatedBy が無い指し先）・unresolvedPointers（判別で指すフィールドで選べる候補が無いもの）・lineProblems（線の種類に合わない線）・sectionProblems（セクションの種類に合わないカード）・cardProblems（種類の定義やデータの形に合わないカード）・strayFields（定義に無いフィールドの値）・flowProblems（flow の未完成な所・どこからも来ないノード）・peerMismatches（やり取りする flow が合わない所）・missingPartners（受けて始まるのに受ける相手が書かれていない begin と、begin が受けない flow で相手を書かない receive の行・終了。シーケンス図の「相手が書かれていない」）・missingStores（置く store が 1 つに決まらない形を読み書きする行。図の「ストアが書かれていない」）・unlinkedPartners（相手を program の文字で書いたが、プロジェクトの flow の名前・見出し・パスかアクターの名前と同じ所。partner の線にする）・tagGroupViolations（排他のタググループの違反）、情報のグループは freeCards（フリーセクションに置いたままのカード）・unreferenced（どこからも指されていない value と enum。flow のノードが運ぶもの・返すもの、行が読み書きする所は指すうちに数える）・uncheckedPatterns（pattern の読めない正規表現）・overlaps（セクションの図でほかのカードに重なっているカード）・review（線でつないだ先が、あとで直していないのに変わった UI の部品）・codeChanged（作業ディレクトリへ引いた線（実装・テストの関数など）の先のコードが、覚えたあとで変わったカード。件の文は線の種類の名前で言う）です。1 件の中身と直し方は inspection_read、設計どおりのマークは inspection_update です。マークを付けた件の中身が変わると（hint・moveTo のほか）、件はまた元のグループに出て、acceptedBefore に前のマーク（reason・by・at）が付きます。",
+    "description": "ツリーのインスペクションで見つかったものを 1 件ずつ id で返します（branch にツリー。省けば main）。hint は壊れたパスの近いものです。件はグループの順、グループの中は見つかった順に並びます。済んだカード（完了・打ち切りの goal、済みの task）とその中のカードで見つかった件は、記録なので直すもののグループでも情報（info）に数え、kind: info が付きます。counts はツリーの全体の fix（直すもの）・info（設計どおりでも出る情報）・accepted（設計どおりのマークを付けたもの）の数、groups は件のあるグループごとの kind（fix か info）・label（見出し）・count（マークの無い件の数）・info（count のうち情報に数えた件の数。直すもののグループ）・accepted（マークの付いた件の数）で、どちらも絞る前の全体です。直すもののグループは brokenPaths（解決しないパス）・missingFolders（作業ディレクトリのセクションの、このマシンで読んだ中に無いフォルダに置いたメモ）・ambiguousPointers（候補が 2 つ以上で、選ぶ手がかり when・discriminatedBy が無い指し先）・unresolvedPointers（判別で指すフィールドで選べる候補が無いもの）・lineProblems（線の種類に合わない線）・sectionProblems（セクションの種類に合わないカード）・cardProblems（種類の定義やデータの形に合わないカード）・strayFields（定義に無いフィールドの値）・flowProblems（flow の未完成な所・どこからも来ないノード）・peerMismatches（やり取りする flow が合わない所）・missingPartners（受けて始まるのに受ける相手が書かれていない begin と、begin が受けない flow で相手を書かない receive の行・終了。シーケンス図の「相手が書かれていない」）・missingStores（置く store が 1 つに決まらない形を読み書きする行。図の「ストアが書かれていない」）・unlinkedPartners（相手を program の文字で書いたが、プロジェクトの flow の名前・見出し・パスかアクターの名前と同じ所。partner の線にする）・tagGroupViolations（排他のタググループの違反）、情報のグループは freeCards（フリーセクションに置いたままのカード）・storeActors（2 つのアクターに置いた store）・unreferenced（どこからも指されていない value と enum。flow のノードが運ぶもの・返すもの、行が読み書きする所は指すうちに数える）・uncheckedPatterns（pattern の読めない正規表現）・overlaps（セクションの図でほかのカードに重なっているカード）・review（線でつないだ先が、あとで直していないのに変わった UI の部品）・codeChanged（作業ディレクトリへ引いた線（実装・テストの関数など）の先のコードが、覚えたあとで変わったカード。件の文は線の種類の名前で言う）・untestedScenarios（testedBy の線が当たらない Scenario）・uncoveredRules（flow のルールの行で、Scenario も testedBy の線も当たらないもの）・restatedConditions（ルールの線のある flow の、どのパスも指さない条件）です。1 件の中身と直し方は inspection_read、設計どおりのマークは inspection_update です。マークを付けた件の中身が変わると（hint・moveTo のほか）、件はまた元のグループに出て、acceptedBefore に前のマーク（reason・by・at）が付きます。",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,

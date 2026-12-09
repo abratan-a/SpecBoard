@@ -41,7 +41,7 @@ impl Hold {
 /// untouched is cleared, `BATCH_LIFETIME_DAYS`).
 pub fn holds(conn: &Connection, project: &str, tree: &str) -> Result<Vec<Hold>, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT project_id, branch_id, holder, token, since, from_seq, commit_id, client FROM holds
               WHERE project_id = ? AND branch_id = ? AND (holder = 'screen' OR token IN (SELECT token FROM batches))
               ORDER BY since",
@@ -304,7 +304,7 @@ impl Tx<'_> {
         let groups: Vec<(String, String)> = {
             let mut stmt = self
                 .conn()
-                .prepare(
+                .prepare_cached(
                     "SELECT project_id, id FROM branches WHERE name = ?1
                        AND (id IN (SELECT branch_id FROM holds WHERE holder = 'screen' AND client = ?2)
                             OR id NOT IN (SELECT branch_id FROM holds WHERE holder = 'screen'))",
@@ -588,7 +588,7 @@ pub fn batch(conn: &Connection, token: &str) -> Result<Option<Batch>, String> {
         return Ok(None);
     };
     let mut stmt = conn
-        .prepare("SELECT tool, arguments FROM batch_steps WHERE token = ? ORDER BY idx")
+        .prepare_cached("SELECT tool, arguments FROM batch_steps WHERE token = ? ORDER BY idx")
         .map_err(db)?;
     let steps = stmt
         .query_map([token], |r| {

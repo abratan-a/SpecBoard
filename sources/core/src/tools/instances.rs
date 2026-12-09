@@ -5,8 +5,10 @@
 //! What a value is held to is its field's: its type (an `int` a whole number, a `uuid`, `url`,
 //! `email`, `date` or `datetime` written so), null only where the field may be, its fixed
 //! value, an array where the field is one, an object's fields, what a `ref` embeds (a shape's
-//! fields, an enum's values — any text when it is open), a discriminator's branch, and a text its
-//! field's `pattern` rules (each element of an array). A pattern the `regex` crate cannot read (a
+//! fields, an enum's values — any text when it is open), a discriminator's branch, a number its
+//! field's range (a decimal's text compared as written), a text its length in characters, an array
+//! its count of elements, and a text its field's `pattern` rules (a range, a length and a pattern
+//! each element of an array's). A pattern the `regex` crate cannot read (a
 //! look-around, a back-reference: JavaScript's, for zod) holds nothing, and the check says it is
 //! not held to (`unread_patterns`). Not held to: the other rules, uniqueness, keys, whether what
 //! an id names is there. A value whose field the shape has lost is kept (a stray), not wrong; a
@@ -26,20 +28,39 @@ use std::collections::HashMap;
 const DEPTH: usize = 24;
 
 /// What a data card's values come to against its shape.
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub(crate) struct Findings {
     /// A value its field does not take: where in the data (`lines[0].qty`) and why.
     pub wrong: Vec<(String, crate::text::Keyed)>,
-    /// A required field with no value: where.
-    pub missing: Vec<String>,
+    /// A required field with no value: where, and the shape it is required in.
+    pub missing: Vec<(String, String)>,
     /// A value whose field the shape no longer has, outside any array: where, and the value.
     pub strays: Vec<(String, Value)>,
     /// An element of an array its element's keys do not hold apart (a key field missing, a key
     /// or a `unique` field's value the same as an element's before it): the array's place, the
     /// element's or its field's, and why. Refused whenever the array is written.
     pub keys: Vec<(String, String, crate::text::Keyed)>,
-    /// The patterns read so far, each once a check: none for one that cannot be read.
-    patterns: HashMap<String, Option<regex::Regex>>,
+}
+
+/// A field's pattern read: each once for the process (the shapes' patterns are few, the data cards
+/// checked against them many), none for one that cannot be read. Read anew past `PATTERNS_HELD`.
+fn pattern(written: &str) -> Option<regex::Regex> {
+    const PATTERNS_HELD: usize = 1024;
+    static READ: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Option<regex::Regex>>>> =
+        std::sync::OnceLock::new();
+    let mut read = READ
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = read.get(written) {
+        return found.clone();
+    }
+    if read.len() >= PATTERNS_HELD {
+        read.clear();
+    }
+    let made = regex::Regex::new(written).ok();
+    read.insert(written.to_string(), made.clone());
+    made
 }
 
 /// The regexes of a field's `pattern` rules, as written.
@@ -53,13 +74,9 @@ fn patterns(field: &Field) -> impl Iterator<Item = &str> {
 
 /// Why a text does not match its field's patterns, when it does not: each a pattern read. A
 /// pattern matches anywhere in the text unless it is anchored, as JSON Schema's and zod's do.
-fn unmatched(field: &Field, text: &str, out: &mut Findings) -> Option<crate::text::Keyed> {
+fn unmatched(field: &Field, text: &str, _: &mut Findings) -> Option<crate::text::Keyed> {
     for written in patterns(field) {
-        let read = out
-            .patterns
-            .entry(written.to_string())
-            .or_insert_with(|| regex::Regex::new(written).ok());
-        if let Some(re) = read
+        if let Some(re) = pattern(written)
             && !re.is_match(text)
         {
             return Some(keyed!(
@@ -86,8 +103,7 @@ pub(crate) fn check(project: &Project, shape: &Card, data: Option<&Value>) -> Fi
     let empty = Value::Object(Map::new());
     object(
         project,
-        &shape.fields,
-        shape.discriminator.as_deref(),
+        Shape::of(shape),
         data.unwrap_or(&empty),
         "",
         false,
@@ -95,6 +111,25 @@ pub(crate) fn check(project: &Project, shape: &Card, data: Option<&Value>) -> Fi
         &mut out,
     );
     out
+}
+
+/// The fields a value is held to, and what of the shape they are in its words need: the
+/// discriminator a branch is told by, the name a missing field is said in.
+#[derive(Clone, Copy)]
+struct Shape<'a> {
+    fields: &'a [Field],
+    discriminator: Option<&'a str>,
+    name: &'a str,
+}
+
+impl<'a> Shape<'a> {
+    fn of(card: &'a Card) -> Shape<'a> {
+        Shape {
+            fields: &card.fields,
+            discriminator: card.discriminator.as_deref(),
+            name: &card.name,
+        }
+    }
 }
 
 /// A place in the data and a key inside it, as a path writes them (`lines[0].qty`).
@@ -106,11 +141,9 @@ fn joined(at: &str, name: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn object(
     project: &Project,
-    fields: &[Field],
-    discriminator: Option<&str>,
+    shape: Shape,
     value: &Value,
     at: &str,
     in_array: bool,
@@ -125,18 +158,37 @@ fn object(
     if depth > DEPTH {
         return;
     }
-    // A discriminator's branch: the fields it names, beside those of every branch.
-    let branch = discriminator
-        .and_then(|d| map.get(d))
-        .and_then(Value::as_str);
+    let fields = shape.fields;
+    // A discriminator's branch: the fields it names, beside those of every branch; a field whose
+    // embedding lines say when, in the branches they name.
+    let branch_by = |d: &str| map.get(d).and_then(Value::as_str);
     let active = |f: &Field| {
-        f.variants.is_empty() || branch.is_some_and(|b| f.variants.iter().any(|v| v == b))
+        if f.when_field().is_some() {
+            return in_branch(f, Some(map));
+        }
+        f.variants.is_empty()
+            || shape
+                .discriminator
+                .and_then(branch_by)
+                .is_some_and(|b| f.variants.iter().any(|v| v == b))
     };
     for field in fields.iter().filter(|f| active(f)) {
         let place = joined(at, &field.name);
         match map.get(&field.name) {
-            Some(given) => one(project, field, given, &place, in_array, depth, out),
-            None if field.is_required => out.missing.push(place),
+            Some(given) => one(
+                project,
+                field,
+                given,
+                &place,
+                in_array,
+                depth,
+                Holder {
+                    values: Some(map),
+                    shape: shape.name,
+                },
+                out,
+            ),
+            None if field.is_required => out.missing.push((place, shape.name.to_string())),
             None => {}
         }
     }
@@ -145,9 +197,9 @@ fn object(
             continue;
         }
         let place = joined(at, key);
-        if let Some(d) = discriminator
-            && fields.iter().any(|f| &f.name == key)
-        {
+        let held = fields.iter().find(|f| &f.name == key);
+        if let Some(d) = held.and_then(|f| f.when_field().or(shape.discriminator)) {
+            let branch = branch_by(d);
             let why = match branch {
                 Some(b) => keyed!("instances.wrong.outOfBranch", d, branch = b),
                 None => keyed!("instances.wrong.outOfNoBranch", d),
@@ -188,6 +240,7 @@ fn also(field: &Field, given: &Value) -> Also {
     Also::No
 }
 
+#[allow(clippy::too_many_arguments)]
 fn one(
     project: &Project,
     field: &Field,
@@ -195,6 +248,7 @@ fn one(
     at: &str,
     in_array: bool,
     depth: usize,
+    holder: Holder,
     out: &mut Findings,
 ) {
     if given.is_null() {
@@ -211,10 +265,20 @@ fn one(
             .push((at.to_string(), keyed!("instances.wrong.notFixed", fixed)));
         return;
     }
-    // The other types it takes (`also`): a value of one is its own.
+    // The other types it takes (`also`): a value of one is its own, unless it is of the field's own
+    // type too — then the field's own rules (its range, its length, its pattern) hold it.
     match also(field, given) {
         Also::No => {}
-        Also::Fits => return,
+        Also::Fits => {
+            if !field.is_array
+                && !field.is_ref()
+                && !field.is_object()
+                && scalar_misfit(&field.kind, given).is_none()
+            {
+                element(project, field, given, at, in_array, depth, holder, out);
+            }
+            return;
+        }
         Also::Elements => {
             if let Value::Array(items) = given {
                 for (i, item) in items.iter().enumerate() {
@@ -225,6 +289,7 @@ fn one(
                         &format!("{at}[{i}]"),
                         true,
                         depth,
+                        holder,
                         out,
                     );
                 }
@@ -238,6 +303,9 @@ fn one(
                 .push((at.to_string(), keyed!("instances.wrong.notArray")));
             return;
         };
+        if let Some(why) = count_misfit(field, items.len()) {
+            out.wrong.push((at.to_string(), why));
+        }
         for (i, item) in items.iter().enumerate() {
             element(
                 project,
@@ -246,15 +314,109 @@ fn one(
                 &format!("{at}[{i}]"),
                 true,
                 depth,
+                holder,
                 out,
             );
         }
-        held_apart(inner_fields(project, field), items, at, out);
+        // A union's elements are each of a shape of their own: no keys hold them apart.
+        if !field.is_union() {
+            held_apart(inner_fields(project, field), items, at, out);
+        }
         return;
     }
-    element(project, field, given, at, in_array, depth, out);
+    element(project, field, given, at, in_array, depth, holder, out);
 }
 
+/// Why an array has too few or too many elements for its field, if it has.
+fn count_misfit(field: &Field, count: usize) -> Option<crate::text::Keyed> {
+    let count = count as u64;
+    if let Some(least) = field.min_items.filter(|least| count < *least) {
+        return Some(keyed!("instances.wrong.tooFew", count = least));
+    }
+    field
+        .max_items
+        .filter(|most| count > *most)
+        .map(|most| keyed!("instances.wrong.tooMany", count = most))
+}
+
+/// Why a value of its type is out of its field's range or length, if it is: a number (a decimal's
+/// text among them) compared as written, a text by its characters.
+fn held_misfit(field: &Field, given: &Value) -> Option<crate::text::Keyed> {
+    let number = match given {
+        Value::Number(n) if matches!(field.kind.as_str(), "int" | "float") => Some(n.to_string()),
+        Value::String(text) if field.kind == "decimal" => Some(text.clone()),
+        _ => None,
+    };
+    if let Some(number) = number {
+        let order = |bound: &Value| crate::kinds::number_order(&number, &bound.to_string());
+        if let Some(minimum) = field
+            .minimum
+            .as_ref()
+            .filter(|m| order(m) == Some(std::cmp::Ordering::Less))
+        {
+            return Some(keyed!("instances.wrong.belowMinimum", minimum));
+        }
+        if let Some(maximum) = field
+            .maximum
+            .as_ref()
+            .filter(|m| order(m) == Some(std::cmp::Ordering::Greater))
+        {
+            return Some(keyed!("instances.wrong.aboveMaximum", maximum));
+        }
+        return None;
+    }
+    let text = given
+        .as_str()
+        .filter(|_| matches!(field.kind.as_str(), "string" | "text" | "url" | "email"))?;
+    let length = text.chars().count() as u64;
+    if let Some(least) = field.min_length.filter(|least| length < *least) {
+        return Some(keyed!("instances.wrong.tooShort", count = least));
+    }
+    field
+        .max_length
+        .filter(|most| length > *most)
+        .map(|most| keyed!("instances.wrong.tooLong", count = most))
+}
+
+/// Why a field's default is not a value the field takes, if it is not: as a data card's value is held
+/// to it, a key its shape does not have among what is wrong. Where inside the default, before why, for
+/// a value inside it.
+pub(crate) fn default_misfit(
+    project: &Project,
+    card: &Card,
+    field: &Field,
+) -> Option<crate::text::Keyed> {
+    let default = field.default_value.as_ref()?;
+    // Which member holds such a field's value is its holder's to say, and a default has no holder.
+    if let Some(by) = field.when_field() {
+        return Some(keyed!("instances.default.onWhen", field = by));
+    }
+    let mut out = Findings::default();
+    // An object field's own fields are required in the card it is of.
+    let holder = Holder {
+        values: None,
+        shape: &card.name,
+    };
+    one(project, field, default, "", true, 0, holder, &mut out);
+    out.wrong
+        .into_iter()
+        .chain(out.keys.into_iter().map(|(_, at, why)| (at, why)))
+        .chain(
+            out.missing
+                .into_iter()
+                .map(|(at, name)| (at, keyed!("instances.problem.required", name))),
+        )
+        .next()
+        .map(|(at, why)| {
+            if at.is_empty() {
+                why
+            } else {
+                keyed!("kindCheck.problem.at", at, message = why)
+            }
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn element(
     project: &Project,
     field: &Field,
@@ -262,6 +424,7 @@ fn element(
     at: &str,
     in_array: bool,
     depth: usize,
+    holder: Holder,
     out: &mut Findings,
 ) {
     if given.is_null() {
@@ -271,6 +434,9 @@ fn element(
         }
         return;
     }
+    if field.is_ref() && field.is_union() {
+        return member_element(project, field, given, at, depth, holder, out);
+    }
     if field.is_ref() {
         let Some(target) = field
             .ref_schema_id
@@ -279,54 +445,352 @@ fn element(
         else {
             return;
         };
-        if target.kind == "enum" {
-            match given.as_str() {
-                Some(text) if target.enum_open || target.values.iter().any(|v| v.value == text) => {
-                }
-                _ => out.wrong.push((
-                    at.to_string(),
-                    keyed!(
-                        "instances.wrong.notEnumValue",
-                        name = target.name,
-                        values =
-                            crate::text::List::of(target.values.iter().map(|v| v.value.as_str()))
-                    ),
-                )),
-            }
-        } else {
-            object(
-                project,
-                &target.fields,
-                target.discriminator.as_deref(),
-                given,
-                at,
-                in_array,
-                depth + 1,
-                out,
-            );
-        }
-        return;
+        return shaped(project, target, given, at, in_array, depth, out);
     }
     if field.is_object() {
-        object(
-            project,
-            &field.children,
-            None,
-            given,
-            at,
-            in_array,
-            depth + 1,
-            out,
-        );
+        let shape = Shape {
+            fields: &field.children,
+            discriminator: None,
+            name: holder.shape,
+        };
+        object(project, shape, given, at, in_array, depth + 1, out);
         return;
     }
     if let Some(why) = scalar_misfit(&field.kind, given) {
+        out.wrong.push((at.to_string(), why));
+    } else if let Some(why) = held_misfit(field, given) {
         out.wrong.push((at.to_string(), why));
     } else if let Some(text) = given.as_str()
         && let Some(why) = unmatched(field, text, out)
     {
         out.wrong.push((at.to_string(), why));
     }
+}
+
+/// What holds a value: the object it is a key of (its discriminator picks a union's member), and the
+/// name of the shape it is in (a missing field is said in it).
+#[derive(Clone, Copy)]
+struct Holder<'h> {
+    values: Option<&'h Map<String, Value>>,
+    shape: &'h str,
+}
+
+impl Holder<'_> {
+    const NONE: Holder<'static> = Holder {
+        values: None,
+        shape: "",
+    };
+}
+
+/// A value held to the card a field embeds: an enum's value, or an entity's or a value's fields.
+fn shaped(
+    project: &Project,
+    target: &Card,
+    given: &Value,
+    at: &str,
+    in_array: bool,
+    depth: usize,
+    out: &mut Findings,
+) {
+    if target.kind == "enum" {
+        match given.as_str() {
+            Some(text) if target.enum_open || target.values.iter().any(|v| v.value == text) => {}
+            _ => out.wrong.push((
+                at.to_string(),
+                keyed!(
+                    "instances.wrong.notEnumValue",
+                    name = target.name,
+                    values = crate::text::List::of(target.values.iter().map(|v| v.value.as_str()))
+                ),
+            )),
+        }
+    } else {
+        object(
+            project,
+            Shape::of(target),
+            given,
+            at,
+            in_array,
+            depth + 1,
+            out,
+        );
+    }
+}
+
+/// A value of a union field held to the member it is read by (`member_for`), a key no member has
+/// wrong as inside an array: a value kept apart would be of no member. When it is read by none: a
+/// tag missing or of no member, said with the tag's values; else each member's first misfit.
+fn member_element(
+    project: &Project,
+    field: &Field,
+    given: &Value,
+    at: &str,
+    depth: usize,
+    holder: Holder,
+    out: &mut Findings,
+) {
+    let members = super::unions::members(project, field);
+    if members.is_empty() {
+        return;
+    }
+    // By the discriminator: a value out of every branch named is said by its holder (`object`).
+    if field.when_field().is_some() {
+        if let Some(member) = member_for(project, field, given, holder.values) {
+            shaped(project, member, given, at, true, depth, out);
+        }
+        return;
+    }
+    if let Some((tag, values)) = super::unions::tag(&members) {
+        match member_for(project, field, given, holder.values) {
+            Some(member) => shaped(project, member, given, at, true, depth, out),
+            None if !given.is_object() => out
+                .wrong
+                .push((at.to_string(), keyed!("instances.wrong.notObject"))),
+            None => out.wrong.push((
+                at.to_string(),
+                keyed!(
+                    "instances.wrong.noTag",
+                    tag,
+                    values = super::unions::either(&values)
+                ),
+            )),
+        }
+        return;
+    }
+    let mut misses = Vec::new();
+    for member in &members {
+        let tried = fitted(project, member, given, at, depth);
+        if fits(&tried) {
+            out.missing.extend(tried.missing);
+            return;
+        }
+        let first = tried
+            .wrong
+            .into_iter()
+            .chain(tried.keys.into_iter().map(|(_, place, why)| (place, why)))
+            .next();
+        if let Some((place, why)) = first {
+            let inside = place
+                .strip_prefix(at)
+                .unwrap_or(&place)
+                .trim_start_matches('.');
+            misses.push(if inside.is_empty() {
+                keyed!("instances.wrong.memberMissHere", name = member.name, why)
+            } else {
+                keyed!(
+                    "instances.wrong.memberMiss",
+                    name = member.name,
+                    at = inside,
+                    why
+                )
+            });
+        }
+    }
+    out.wrong.push((
+        at.to_string(),
+        keyed!(
+            "instances.wrong.noMember",
+            names = crate::text::List::of(members.iter().map(|m| m.name.as_str()))
+        ),
+    ));
+    out.wrong
+        .extend(misses.into_iter().map(|why| (at.to_string(), why)));
+}
+
+/// A value held to one member of a union, apart from the rest of the data.
+///
+/// An untagged union inside a member of an untagged union is tried for each member of the outer one,
+/// so held anew each time the tries would grow as the members to the power of the depth. Each value
+/// is held to each member once while the outermost try runs (`FITTED`): the values tried inside it
+/// are its value's own, borrowed for as long as it runs, so where each is in memory names it.
+fn fitted(project: &Project, member: &Card, given: &Value, at: &str, depth: usize) -> Findings {
+    type Key = (usize, usize, String, usize);
+    thread_local! {
+        static FITTED: std::cell::RefCell<Option<HashMap<Key, Findings>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    /// The outermost try: what it held is let go when it ends, however it ends.
+    struct Outermost;
+    impl Drop for Outermost {
+        fn drop(&mut self) {
+            FITTED.with_borrow_mut(|held| *held = None);
+        }
+    }
+    let key: Key = (
+        std::ptr::from_ref(member) as usize,
+        std::ptr::from_ref(given) as usize,
+        at.to_string(),
+        depth,
+    );
+    let (held, outermost) = FITTED.with_borrow_mut(|held| match held {
+        Some(held) => (held.get(&key).cloned(), false),
+        None => {
+            *held = Some(HashMap::new());
+            (None, true)
+        }
+    });
+    if let Some(held) = held {
+        return held;
+    }
+    // Made only when it is the outermost: one made and dropped would let go of what the outer try holds.
+    let _outermost = if outermost { Some(Outermost) } else { None };
+    let mut tried = Findings::default();
+    shaped(project, member, given, at, true, depth, &mut tried);
+    if !outermost {
+        FITTED.with_borrow_mut(|held| {
+            if let Some(held) = held {
+                held.insert(key, tried.clone());
+            }
+        });
+    }
+    tried
+}
+
+/// Whether a member takes a value: nothing wrong in it (a required field missing is the value
+/// written part way).
+fn fits(found: &Findings) -> bool {
+    found.wrong.is_empty() && found.strays.is_empty() && found.keys.is_empty()
+}
+
+/// The member of a union field a value is read by (`specboard://SpecBoard/Docs/Design:CardKinds`
+/// 「形どうしの和」): the line whose `when` the holder's discriminator meets; else the member whose
+/// tag the value has; else the first member it fits. A field of one shape, that shape. None when
+/// none is: the holder's discriminator of no line's `when`, a tag missing or of no member, a value
+/// no member takes.
+pub(crate) fn member_for<'a>(
+    project: &Project<'a>,
+    field: &Field,
+    given: &Value,
+    holder: Option<&Map<String, Value>>,
+) -> Option<&'a Card> {
+    let members = super::unions::members(project, field);
+    if !field.is_union() {
+        return members.into_iter().next();
+    }
+    if let Some(d) = field.when_field() {
+        let branch = holder.and_then(|h| h.get(d)).and_then(Value::as_str)?;
+        return field.member_when(branch).and_then(|id| project.card(id));
+    }
+    if let Some((tag, values)) = super::unions::tag(&members) {
+        let written = given.get(tag).and_then(Value::as_str)?;
+        return values
+            .iter()
+            .position(|v| *v == written)
+            .map(|i| members[i]);
+    }
+    members
+        .into_iter()
+        .find(|m| fits(&fitted(project, m, given, "", 0)))
+}
+
+/// Whether a field is in the branch its holder's values are of: a field whose embedding lines say
+/// `when`, in a branch one of them names; any other field, in all.
+pub(crate) fn in_branch(field: &Field, holder: Option<&Map<String, Value>>) -> bool {
+    match field.when_field() {
+        Some(d) => holder
+            .and_then(|h| h.get(d))
+            .and_then(Value::as_str)
+            .is_some_and(|b| field.member_when(b).is_some()),
+        None => true,
+    }
+}
+
+/// The member each union value of a data card is read by (`member_for`), by its place as the card's
+/// rows name it (`payment`, `items[0]`, `items[0].content`) — its card's id: what the screen draws
+/// and walks the value by, so the window does not pick by rules of its own. A field its lines'
+/// `when` limits is read by its branch's member though nothing is written in it; a value no member
+/// takes has none. Empty for a card with no union value.
+pub(crate) fn reads(project: &Project, card: &Card) -> Map<String, Value> {
+    fn walk(
+        project: &Project,
+        fields: &[Field],
+        values: Option<&Map<String, Value>>,
+        prefix: &str,
+        out: &mut Map<String, Value>,
+    ) {
+        for field in fields {
+            let value = values.and_then(|v| v.get(&field.name));
+            if value.is_none() && (!field.variants.is_empty() || !in_branch(field, values)) {
+                continue;
+            }
+            let name = crate::pathtext::quote(&field.name);
+            let path = if prefix.is_empty() {
+                name.into_owned()
+            } else {
+                format!("{prefix}.{name}")
+            };
+            if field.is_array {
+                for (i, item) in value
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let at = format!("{path}[{i}]");
+                    let inner = inner_of(project, field, item, values, &at, out);
+                    walk(project, inner, item.as_object(), &at, out);
+                }
+                continue;
+            }
+            let given = value.unwrap_or(&Value::Null);
+            let inner = inner_of(project, field, given, values, &path, out);
+            if let Some(object) = value.and_then(Value::as_object) {
+                walk(project, inner, Some(object), &path, out);
+            }
+        }
+    }
+    /// The fields a value (an element) holds, a union's member noted at its place.
+    fn inner_of<'a>(
+        project: &Project<'a>,
+        field: &'a Field,
+        given: &Value,
+        holder: Option<&Map<String, Value>>,
+        at: &str,
+        out: &mut Map<String, Value>,
+    ) -> &'a [Field] {
+        if field.is_object() {
+            return &field.children;
+        }
+        if !field.is_ref() {
+            return &[];
+        }
+        let member = member_for(project, field, given, holder);
+        if field.is_union()
+            && let Some(m) = member
+        {
+            out.insert(at.to_string(), m.id.clone().into());
+        }
+        member.map_or(&[][..], |m| &m.fields[..])
+    }
+    let mut out = Map::new();
+    if let Some(shape) = shape(project, card) {
+        walk(
+            project,
+            &shape.fields,
+            card.instance_data().and_then(Value::as_object),
+            "",
+            &mut out,
+        );
+    }
+    out
+}
+
+/// The member of a union field a name inside it is read in when no value says (a shape's path): the
+/// first, in the lines' order, that has the name; the first member when none has it.
+pub(crate) fn member_named<'a>(
+    project: &Project<'a>,
+    field: &Field,
+    name: &str,
+) -> Option<&'a Card> {
+    let members = super::unions::members(project, field);
+    let base = picks::step(name)
+        .map(|(base, _)| base.to_string())
+        .unwrap_or_else(|_| name.to_string());
+    members
+        .iter()
+        .find(|m| m.fields.iter().any(|f| f.name == base))
+        .or_else(|| members.first())
+        .copied()
 }
 
 /// The fields an array's elements are told apart by: their shape's primary key, in its order.
@@ -627,7 +1091,7 @@ pub(crate) fn said(
     Ok(found
         .missing
         .iter()
-        .map(|at| text!("instances.said.required", full, at, name = shape.name))
+        .map(|(at, name)| text!("instances.said.required", full, at, name))
         .collect())
 }
 
@@ -766,7 +1230,7 @@ pub(crate) fn problems(project: &Project, card: &Card) -> Vec<(String, crate::te
             found
                 .missing
                 .into_iter()
-                .map(|at| (at, keyed!("instances.problem.required", name = shape.name))),
+                .map(|(at, name)| (at, keyed!("instances.problem.required", name))),
         )
         .collect()
 }
@@ -820,15 +1284,14 @@ pub(crate) fn unread_patterns(project: &Project) -> Vec<(String, String, String)
                         .iter()
                         .map(|c| (crate::pathtext::member(&at, &c.name), c)),
                 );
-            } else if field.is_ref()
-                && let Some(target) = field
-                    .ref_schema_id
-                    .as_deref()
-                    .and_then(|id| project.card(id))
-                && (target.kind == "entity" || target.kind == "value")
-                && !shapes.iter().any(|c| c.id == target.id)
-            {
-                shapes.push(target);
+            } else if field.is_ref() {
+                for target in field.shapes().filter_map(|id| project.card(id)) {
+                    if (target.kind == "entity" || target.kind == "value")
+                        && !shapes.iter().any(|c| c.id == target.id)
+                    {
+                        shapes.push(target);
+                    }
+                }
             }
         }
     }
@@ -995,8 +1458,8 @@ pub(crate) enum ValueMiss {
     Pick(usize, String),
 }
 
-/// The fields what a field holds has: an object's own, what a `ref` embeds (none for an enum's
-/// values, or a scalar).
+/// The fields what a field holds has: an object's own, what a `ref` embeds — a union's first
+/// member (none for an enum's values, or a scalar).
 pub(crate) fn inner_fields<'a>(project: &Project<'a>, field: &'a Field) -> &'a [Field] {
     if field.is_ref() {
         match field
@@ -1052,11 +1515,14 @@ pub(crate) fn held(
 /// an object field's, what a `ref` embeds — past an array, its element's, the element picked
 /// (`ports[number=8200,protocol=tcp].number`, `ports[0]`). Refused at an
 /// array passed with no pick, at a pick written wrong and at a name the shape does not have.
-/// The fields passed are returned, outermost first (a path follows them through a rename).
+/// The fields passed are returned, outermost first (a path follows them through a rename). A union
+/// goes on in the member the value written there is read by (`data`), else in its first member that
+/// has the next name.
 pub(crate) fn field_at<'a>(
     project: &Project<'a>,
     shape: &'a Card,
     names: &[String],
+    data: Option<&Value>,
 ) -> Result<Vec<&'a Field>, ValueMiss> {
     let mut list: &'a [Field] = &shape.fields;
     let mut found: Vec<&'a Field> = Vec::new();
@@ -1072,7 +1538,20 @@ pub(crate) fn field_at<'a>(
                 list.iter().map(|f| f.name.clone()).collect(),
             ));
         };
-        let inner = inner_fields(project, field);
+        let inner = if field.is_union() {
+            let holder = value_at(data, &names[..i]).and_then(Value::as_object);
+            let member = value_at(data, &names[..=i])
+                .filter(|v| v.is_object())
+                .and_then(|v| member_for(project, field, v, holder))
+                .or_else(|| {
+                    names
+                        .get(i + 1)
+                        .and_then(|next| member_named(project, field, next))
+                });
+            member.map_or(&[][..], |m| &m.fields[..])
+        } else {
+            inner_fields(project, field)
+        };
         if let Some(pick) = &pick {
             if !field.is_array {
                 return Err(ValueMiss::Pick(i, text!("instances.pick.notArray", base)));
@@ -1637,11 +2116,16 @@ pub(crate) fn create_element(
         let Some(pick) = pick else {
             return Err(text!("instances.create.notElement", path));
         };
-        let fields = field_at(&project, shape, &names)
+        let fields = field_at(&project, shape, &names, card.instance_data())
             .map_err(|_| text!("instances.create.notElement", path))?;
         let field = fields[fields.len() - 1];
         let inner = inner_fields(&project, field);
-        let keys = key_fields(inner);
+        // A union's elements are each of a shape of their own: no keys hold them apart.
+        let keys = if field.is_union() {
+            Vec::new()
+        } else {
+            key_fields(inner)
+        };
         let data = card.instance_data();
         let parent = walked(data, &names[..names.len() - 1])
             .map_err(|(i, why)| format!("{full}.{}: {why}", names[..=i].join(".")))?;
@@ -2004,14 +2488,20 @@ fn follow_picks(
 /// How a field's type is said beside its value (the screen's badge, a document's table): its
 /// type, or the name of what a `ref` embeds; `[]` after it for an array.
 pub(crate) fn type_label(project: &Project, field: &Field) -> String {
-    let base = if field.is_ref() {
+    let names: Vec<&str> = if field.is_ref() {
         field
-            .ref_schema_id
-            .as_deref()
-            .and_then(|id| project.card(id))
-            .map_or_else(|| "ref".to_string(), |c| c.name.clone())
+            .shapes()
+            .filter_map(|id| project.card(id))
+            .map(|c| c.name.as_str())
+            .collect()
     } else {
-        field.kind.clone()
+        vec![field.kind.as_str()]
+    };
+    let base = match names.as_slice() {
+        [] => "ref".to_string(),
+        [one] => one.to_string(),
+        several if field.is_array => format!("({})", several.join(" | ")),
+        several => several.join(" | "),
     };
     if field.is_array {
         format!("{base}[]")
@@ -2057,38 +2547,42 @@ pub(crate) fn enum_values_mut(
         if depth > DEPTH {
             return;
         }
+        // A union's member is read by the holder's discriminator, which the loop below writes over.
+        let holder = fields.iter().any(Field::is_union).then(|| map.clone());
         for (key, given) in map.iter_mut() {
             let Some(field) = fields.iter().find(|f| &f.name == key) else {
                 continue;
             };
             let place = joined(at, key);
+            let to = Walk {
+                enum_id,
+                depth,
+                holder: holder.as_ref(),
+            };
             match given {
                 Value::Array(items) if field.is_array => {
                     for (i, item) in items.iter_mut().enumerate() {
-                        inside(
-                            project,
-                            field,
-                            item,
-                            &format!("{place}[{i}]"),
-                            enum_id,
-                            depth,
-                            each,
-                        );
+                        inside(project, field, item, &format!("{place}[{i}]"), &to, each);
                     }
                 }
-                v => inside(project, field, v, &place, enum_id, depth, each),
+                v => inside(project, field, v, &place, &to, each),
             }
         }
+    }
+    struct Walk<'w> {
+        enum_id: &'w str,
+        depth: usize,
+        holder: Option<&'w Map<String, Value>>,
     }
     fn inside(
         project: &Project,
         field: &Field,
         value: &mut Value,
         at: &str,
-        enum_id: &str,
-        depth: usize,
+        to: &Walk,
         each: &mut dyn FnMut(&str, &mut Value),
     ) {
+        let (enum_id, depth) = (to.enum_id, to.depth);
         if field.is_object() {
             return object(
                 project,
@@ -2100,12 +2594,10 @@ pub(crate) fn enum_values_mut(
                 each,
             );
         }
-        let Some(target) = field
-            .ref_schema_id
-            .as_deref()
-            .filter(|_| field.is_ref())
-            .and_then(|id| project.card(id))
-        else {
+        if !field.is_ref() {
+            return;
+        }
+        let Some(target) = member_for(project, field, value, to.holder) else {
             return;
         };
         if target.kind != "enum" {
@@ -2177,7 +2669,7 @@ pub(crate) fn rekeyed(
                         *changed += 1;
                     }
                     let inner = |v: &Value, changed: &mut usize| {
-                        inside(before, field, v, now, depth, changed)
+                        inside(before, field, v, map, now, depth, changed)
                     };
                     let value = match given {
                         Value::Array(items) if field.is_array => {
@@ -2198,6 +2690,7 @@ pub(crate) fn rekeyed(
         before: &Project,
         field: &Field,
         value: &Value,
+        holder: &Map<String, Value>,
         now: &HashMap<String, String>,
         depth: usize,
         changed: &mut usize,
@@ -2206,10 +2699,7 @@ pub(crate) fn rekeyed(
             return object(before, &field.children, value, now, depth + 1, changed);
         }
         if field.is_ref()
-            && let Some(target) = field
-                .ref_schema_id
-                .as_deref()
-                .and_then(|id| before.card(id))
+            && let Some(target) = member_for(before, field, value, Some(holder))
             && target.kind != "enum"
         {
             return object(before, &target.fields, value, now, depth + 1, changed);

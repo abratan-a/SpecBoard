@@ -294,21 +294,22 @@ pub(crate) fn walk<'a>(
                 });
             };
             let names = steps;
-            out.fields = super::instances::field_at(project, shape, names).map_err(|miss| {
-                use super::instances::ValueMiss;
-                let (i, kind, there) = match miss {
-                    ValueMiss::Name(i, there) => (i, MissKind::Value, there),
-                    ValueMiss::InArray(i) => (i, MissKind::Value, Vec::new()),
-                    ValueMiss::Pick(i, why) => (i, MissKind::Pick, vec![why]),
-                };
-                Miss {
-                    kind,
-                    holder: head,
-                    walked: names[..i].to_vec(),
-                    from_head: names[..i].to_vec(),
-                    there,
-                }
-            })?;
+            out.fields = super::instances::field_at(project, shape, names, head.instance_data())
+                .map_err(|miss| {
+                    use super::instances::ValueMiss;
+                    let (i, kind, there) = match miss {
+                        ValueMiss::Name(i, there) => (i, MissKind::Value, there),
+                        ValueMiss::InArray(i) => (i, MissKind::Value, Vec::new()),
+                        ValueMiss::Pick(i, why) => (i, MissKind::Pick, vec![why]),
+                    };
+                    Miss {
+                        kind,
+                        holder: head,
+                        walked: names[..i].to_vec(),
+                        from_head: names[..i].to_vec(),
+                        there,
+                    }
+                })?;
             out.within = names.to_vec();
             out.legs = vec![(head, names.to_vec())];
             out.place = Place::CustomRow(names.to_vec());
@@ -394,13 +395,11 @@ pub(crate) fn walk<'a>(
         }
         out.place = Place::Field(next);
         out.row = Some(crate::kinds::FIELD_ROWS.to_string());
+        // A union goes on in its first member that has the next name.
         if through_refs
             && index < names.len() - 1
             && next.is_ref()
-            && let Some(target) = next
-                .ref_schema_id
-                .as_deref()
-                .and_then(|id| project.card(id))
+            && let Some(target) = super::instances::member_named(project, next, &names[index + 1])
         {
             out.holder = target;
             out.within = Vec::new();

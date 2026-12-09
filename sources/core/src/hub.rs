@@ -127,7 +127,7 @@ pub(crate) fn shared_with(
     member: &Member,
 ) -> Result<HashMap<String, Level>, String> {
     let mut stmt = conn
-        .prepare("SELECT project_id, level FROM hub_shares WHERE member = ?")
+        .prepare_cached("SELECT project_id, level FROM hub_shares WHERE member = ?")
         .map_err(sql)?;
     let rows = stmt
         .query_map([&member.id], |r| {
@@ -149,7 +149,7 @@ pub(crate) fn shared_with(
 /// member and its level.
 pub(crate) fn shares_of(conn: &Connection, project: &str) -> Result<Vec<(String, Level)>, String> {
     let mut stmt = conn
-        .prepare("SELECT member, level FROM hub_shares WHERE project_id = ? ORDER BY member")
+        .prepare_cached("SELECT member, level FROM hub_shares WHERE project_id = ? ORDER BY member")
         .map_err(sql)?;
     let rows = stmt
         .query_map([project], |r| {
@@ -271,7 +271,7 @@ impl Shared {
 /// The shared projects the key `key` was given, by name, then by owner.
 fn granted(conn: &Connection, key: &str) -> Result<Vec<Shared>, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT p.owner, COALESCE(m.name, p.owner), p.project_id, p.name, p.slug, p.level, g.level \
              FROM hub_grants g \
              JOIN hub_projects p ON p.owner = g.owner AND p.project_id = g.project_id \
@@ -316,7 +316,7 @@ pub(crate) fn names_for_call(conn: &Connection) -> Result<Vec<String>, String> {
 fn names_own(conn: &Connection, named: &str) -> Result<bool, String> {
     let sight = access::Sight::of_call(conn)?;
     let mut stmt = conn
-        .prepare("SELECT id, name, slug FROM projects")
+        .prepare_cached("SELECT id, name, slug FROM projects")
         .map_err(sql)?;
     let rows = stmt
         .query_map([], |r| {
@@ -695,7 +695,7 @@ pub(crate) fn set_grant(
 /// level}]`, by owner, then by project.
 pub(crate) fn grants_said(conn: &Connection, key: &str) -> Result<Value, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT owner, project_id, level FROM hub_grants WHERE key_id = ? ORDER BY owner, project_id",
         )
         .map_err(sql)?;
@@ -786,7 +786,7 @@ impl Core {
         } else {
             Vec::new()
         };
-        self.plain_writing(Who::screen_for(request), |tx| {
+        let written = self.plain_writing(Who::screen_for(request), |tx| {
             let conn = tx.conn();
             if me.is_none() {
                 return conn
@@ -815,7 +815,9 @@ impl Core {
                  DELETE FROM hub_projects WHERE owner NOT IN (SELECT id FROM hub_members);",
             )
             .map_err(db)
-        })?;
+        });
+        // Kept whether or not the copy above was written: the link is as the agent says, and a
+        // core that thought it down would refuse every call until the next member list.
         *self.hub_now.lock().unwrap_or_else(|e| e.into_inner()) = Now {
             build: request
                 .get("build")
@@ -831,7 +833,7 @@ impl Core {
             me,
         };
         self.hub_told();
-        Ok(json!({}))
+        written.map(|()| json!({}))
     }
 
     /// What the window shows of the hub: the other members (`members`: who a project can be shared
@@ -842,7 +844,7 @@ impl Core {
         let conn = &store.conn;
         let members: Vec<(String, String)> = {
             let mut stmt = conn
-                .prepare("SELECT id, name FROM hub_members ORDER BY rowid")
+                .prepare_cached("SELECT id, name FROM hub_members ORDER BY rowid")
                 .map_err(sql)?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(sql)?
@@ -867,7 +869,7 @@ impl Core {
         let mut shares: Vec<Value> = Vec::new();
         {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT s.project_id, p.name, s.member, COALESCE(m.name, s.member), s.level \
                      FROM hub_shares s JOIN projects p ON p.id = s.project_id \
                      LEFT JOIN hub_members m ON m.id = s.member \
@@ -904,7 +906,7 @@ impl Core {
         }
         let shared: Vec<Value> = {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT p.owner, COALESCE(m.name, p.owner), p.project_id, p.name, p.level \
                      FROM hub_projects p LEFT JOIN hub_members m ON m.id = p.owner \
                      ORDER BY p.name, COALESCE(m.name, p.owner), p.owner, p.project_id",
@@ -976,7 +978,7 @@ impl Core {
         let mut out = Map::new();
         {
             let mut stmt = conn
-                .prepare("SELECT id FROM hub_members ORDER BY rowid")
+                .prepare_cached("SELECT id FROM hub_members ORDER BY rowid")
                 .map_err(sql)?;
             let members = stmt
                 .query_map([], |r| r.get::<_, String>(0))
@@ -990,7 +992,7 @@ impl Core {
             }
         }
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT s.member, p.id, p.name, p.slug, s.level \
                  FROM hub_shares s JOIN projects p ON p.id = s.project_id ORDER BY p.name, p.id",
             )
@@ -1049,7 +1051,7 @@ impl Core {
             }
             let had: Vec<String> = {
                 let mut stmt = conn
-                    .prepare("SELECT project_id FROM hub_projects WHERE owner = ?")
+                    .prepare_cached("SELECT project_id FROM hub_projects WHERE owner = ?")
                     .map_err(sql)?;
                 stmt.query_map([owner], |r| r.get(0))
                     .map_err(sql)?

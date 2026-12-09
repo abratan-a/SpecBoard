@@ -359,3 +359,39 @@ fn a_bundle_whose_history_names_what_it_does_not_hold_is_refused() {
         json!({"op": "project_bundle_read", "bundle": bundle}),
     );
 }
+
+#[test]
+fn a_project_written_after_its_bundle_was_read_is_not_deleted_by_a_move() {
+    let here = Core::create(common::place("bundle-written-meanwhile.sqlite")).unwrap();
+    tool(&here, "project_create", json!({"project": "書かれる"}));
+    let project = ok(&here, json!({"op": "projects"}))["projects"][0]["id"].clone();
+    tool(
+        &here,
+        "card_create",
+        json!({"project": "書かれる", "target": "Schemas:Order", "value": {"label": "注文"}}),
+    );
+    let bundle = ok(&here, json!({"op": "project_bundle", "project": project}));
+    let digest = bundle["digest"].clone();
+    assert!(digest.is_string(), "{digest}");
+    tool(
+        &here,
+        "card_create",
+        json!({"project": "書かれる", "target": "Schemas:Refund", "value": {"label": "返金"}}),
+    );
+    let why = refused(
+        &here,
+        json!({"op": "project_delete", "project": project, "digest": digest}),
+    );
+    assert!(why.contains("書き込みがありました"), "{why}");
+    tool(
+        &here,
+        "card_read",
+        json!({"project": "書かれる", "target": "Schemas:Refund"}),
+    );
+    let again = ok(&here, json!({"op": "project_bundle", "project": project}));
+    ok(
+        &here,
+        json!({"op": "project_delete", "project": project, "digest": again["digest"]}),
+    );
+    assert_eq!(ok(&here, json!({"op": "projects"}))["projects"], json!([]));
+}

@@ -105,54 +105,60 @@ pub fn spans(language: &Language, text: &str) -> Option<Result<Vec<u32>, Keyed>>
     } else {
         text.as_bytes()
     };
-    let mut highlighter = Highlighter::new();
-    let events = match highlighter.highlight(config, source, None, None, |said| {
-        let found = registry().named(said)?;
-        found.highlight_config()?.ok()
-    }) {
-        Ok(events) => events,
-        Err(e) => return Some(Err(keyed!("code.highlight", language = language.id, e))),
-    };
-    let mut out: Vec<u32> = Vec::new();
-    let mut stack: Vec<usize> = Vec::new();
-    // Where the text has been counted to: its byte and its UTF-16 offset.
-    let (mut byte, mut utf16) = (0usize, 0u32);
-    let advance = |to: usize, byte: &mut usize, utf16: &mut u32| {
-        if to > *byte {
-            *utf16 += text[*byte..to].encode_utf16().count() as u32;
-            *byte = to;
-        }
-    };
-    for event in events {
-        match event {
-            Ok(HighlightEvent::HighlightStart(h)) => stack.push(NAMES[h.0].1),
-            Ok(HighlightEvent::HighlightEnd) => {
-                stack.pop();
-            }
-            Ok(HighlightEvent::Source { start, end }) => {
-                let Some(&class) = stack.last() else {
-                    continue;
-                };
-                // A range's ends are where characters begin (the highlighter's are).
-                if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-                    continue;
-                }
-                advance(start, &mut byte, &mut utf16);
-                let from = utf16;
-                advance(end, &mut byte, &mut utf16);
-                let len = utf16 - from;
-                if len == 0 {
-                    continue;
-                }
-                let n = out.len();
-                if n >= 3 && out[n - 1] == class as u32 && out[n - 3] + out[n - 2] == from {
-                    out[n - 2] += len;
-                } else {
-                    out.extend([from, len, class as u32]);
-                }
-            }
+    // The highlighter of this thread, made once: what it allocates to colour a text is used again.
+    HIGHLIGHTER.with_borrow_mut(|highlighter| {
+        let events = match highlighter.highlight(config, source, None, None, |said| {
+            let found = registry().named(said)?;
+            found.highlight_config()?.ok()
+        }) {
+            Ok(events) => events,
             Err(e) => return Some(Err(keyed!("code.highlight", language = language.id, e))),
+        };
+        let mut out: Vec<u32> = Vec::new();
+        let mut stack: Vec<usize> = Vec::new();
+        // Where the text has been counted to: its byte and its UTF-16 offset.
+        let (mut byte, mut utf16) = (0usize, 0u32);
+        let advance = |to: usize, byte: &mut usize, utf16: &mut u32| {
+            if to > *byte {
+                *utf16 += text[*byte..to].encode_utf16().count() as u32;
+                *byte = to;
+            }
+        };
+        for event in events {
+            match event {
+                Ok(HighlightEvent::HighlightStart(h)) => stack.push(NAMES[h.0].1),
+                Ok(HighlightEvent::HighlightEnd) => {
+                    stack.pop();
+                }
+                Ok(HighlightEvent::Source { start, end }) => {
+                    let Some(&class) = stack.last() else {
+                        continue;
+                    };
+                    // A range's ends are where characters begin (the highlighter's are).
+                    if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                        continue;
+                    }
+                    advance(start, &mut byte, &mut utf16);
+                    let from = utf16;
+                    advance(end, &mut byte, &mut utf16);
+                    let len = utf16 - from;
+                    if len == 0 {
+                        continue;
+                    }
+                    let n = out.len();
+                    if n >= 3 && out[n - 1] == class as u32 && out[n - 3] + out[n - 2] == from {
+                        out[n - 2] += len;
+                    } else {
+                        out.extend([from, len, class as u32]);
+                    }
+                }
+                Err(e) => return Some(Err(keyed!("code.highlight", language = language.id, e))),
+            }
         }
-    }
-    Some(Ok(out))
+        Some(Ok(out))
+    })
+}
+
+thread_local! {
+    static HIGHLIGHTER: std::cell::RefCell<Highlighter> = std::cell::RefCell::new(Highlighter::new());
 }

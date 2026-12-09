@@ -233,7 +233,7 @@ struct Lists {
 
 fn lists(conn: &Connection, project: &str) -> Result<Lists, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT c.branch_id, c.seq, r.before FROM commit_rows r JOIN commits c ON c.id = r.commit_id
               WHERE c.project_id = ? AND typeof(r.before) = 'blob'",
         )
@@ -356,7 +356,7 @@ pub(crate) fn let_go(
 /// text read either: a length is asked of the row's header.
 pub(crate) fn sizes(conn: &Connection, project: &str, trees: &[&str]) -> Result<Vec<i64>, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT c.branch_id, octet_length(r.before), CASE WHEN typeof(r.before) = 'blob' THEN r.before END
                FROM commit_rows r JOIN commits c ON c.id = r.commit_id WHERE c.project_id = ?",
         )
@@ -423,7 +423,7 @@ pub(crate) fn freed(
 pub(crate) fn pack_all(conn: &Connection) -> Result<usize, String> {
     let rows: Vec<(i64, String)> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT r.rowid, c.project_id FROM commit_rows r JOIN commits c ON c.id = r.commit_id
                   WHERE typeof(r.before) = 'text' AND octet_length(r.before) >= ?",
             )
@@ -478,7 +478,7 @@ pub(crate) fn pack_all(conn: &Connection) -> Result<usize, String> {
 /// The numbers of every piece the project holds.
 fn held(conn: &Connection, project: &str) -> Result<HashSet<i64>, String> {
     let mut stmt = conn
-        .prepare("SELECT id FROM history_chunks WHERE project_id = ?")
+        .prepare_cached("SELECT id FROM history_chunks WHERE project_id = ?")
         .map_err(db)?;
     stmt.query_map([project], |r| r.get(0))
         .map_err(db)?

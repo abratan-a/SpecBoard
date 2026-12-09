@@ -259,7 +259,7 @@ fn a_card_tool_says_the_keys_of_every_kind_and_a_kind_its_own() {
     let entity = json("entity");
     assert_eq!(
         keys(&entity["keys"]["card_create"]),
-        ["fields", "absentFields", "discriminator", "face"]
+        ["fields", "absentFields", "discriminator", "face", "indexes"]
     );
     let structdoc = json("structdoc");
     assert_eq!(keys(&structdoc["keys"]["card_create"]), ["rows"]);

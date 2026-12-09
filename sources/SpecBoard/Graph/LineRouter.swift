@@ -45,6 +45,8 @@ nonisolated enum LineRouter {
         /// Each line's runs as it is drawn: where a way kept runs, for the ways found beside it
         /// later to keep off.
         fileprivate var runs: [String: [Run]] = [:]
+        /// The search was stopped before it was done (its task cancelled): what it holds is not the ways.
+        var stopped = false
     }
 
     /// The ways for the lines, with what the next search starts from. From `before` — what was found
@@ -58,33 +60,26 @@ nonisolated enum LineRouter {
     ///
     /// A way kept is not always the one a search of everything would find now: a card moved no
     /// longer changes the lines it has nothing to do with.
-    static func find(_ requests: [Request], boxes: [CGRect], cell: CGSize, from before: Found? = nil) -> Found {
+    ///
+    /// `stoppable`: a search on a task of its own, which a later one may overtake (its task cancelled) — stopped
+    /// between two lines, and said so (`Found.stopped`). Any other is searched to the end, whatever task asked it:
+    /// what it finds is drawn, and kept.
+    static func find(_ requests: [Request], boxes: [CGRect], cell: CGSize, from before: Found? = nil,
+                     stoppable: Bool = false) -> Found {
         var out = Found(requests: requests, boxes: boxes, cell: cell)
         guard cell.width > 0, cell.height > 0, !requests.isEmpty else { return out }
         var grid = Field(boxes: boxes, cell: cell, lines: requests.flatMap { [$0.tailY, $0.landY] })
-        var kept: [String: [Run]] = [:]
-        if let before, before.cell == cell {
-            let was = Dictionary(before.requests.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
-            let changed = boxes.filter { !before.boxes.contains($0) } + before.boxes.filter { !boxes.contains($0) }
-            let around = changed.map { $0.insetBy(dx: -near * cell.width, dy: -near * cell.height) }
-            for request in requests {
-                guard was[request.key] == request, let way = before.routes[request.key],
-                      let runs = before.runs[request.key],
-                      !Self.passes(way, around), grid.clear(way, of: request) else { continue }
-                kept[request.key] = runs.map { grid.kept($0) }
-            }
-            // A line that had no way and is as it was loses none: looked for again, which is soon
-            // done, without making the others be.
-            let lost = requests.filter {
-                kept[$0.key] == nil && !(was[$0.key] == $0 && before.routes[$0.key] == nil)
-            }.count
-            if lost * 2 > requests.count { kept = [:] }
-            for request in requests where kept[request.key] != nil {
-                grid.count(before.routes[request.key] ?? [], of: request)
-            }
+        let kept = keeping(requests, boxes: boxes, cell: cell, from: before, on: grid)
+        for request in requests where kept[request.key] != nil {
+            grid.count(before?.routes[request.key] ?? [], of: request)
         }
         var found: [(key: String, runs: [Run])] = []
         for request in requests where kept[request.key] == nil {
+            // A search on another thread that a later one overtook: stopped here, between two lines.
+            if stoppable, Task.isCancelled {
+                out.stopped = true
+                return out
+            }
             out.searched += 1
             guard let runs = grid.search(request) else { continue }
             found.append((request.key, runs))
@@ -101,6 +96,39 @@ nonisolated enum LineRouter {
             out.routes[key] = before?.routes[key]
         }
         return out
+    }
+
+    /// The lines whose way `find` keeps from `before`, with their runs placed on `grid`'s cells: what it is
+    /// asked for, as `find` says.
+    private static func keeping(_ requests: [Request], boxes: [CGRect], cell: CGSize, from before: Found?,
+                                on grid: Field) -> [String: [Run]] {
+        guard let before, before.cell == cell else { return [:] }
+        var kept: [String: [Run]] = [:]
+        let was = Dictionary(before.requests.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        // Looked up in sets, not by going over the other list for each box.
+        let now = Set(boxes.map(BoxKey.init)), then = Set(before.boxes.map(BoxKey.init))
+        let changed = boxes.filter { !then.contains(BoxKey($0)) } + before.boxes.filter { !now.contains(BoxKey($0)) }
+        let around = changed.map { $0.insetBy(dx: -near * cell.width, dy: -near * cell.height) }
+        for request in requests {
+            guard was[request.key] == request, let way = before.routes[request.key],
+                  let runs = before.runs[request.key],
+                  !Self.passes(way, around), grid.clear(way, of: request) else { continue }
+            kept[request.key] = runs.map { grid.kept($0) }
+        }
+        // A line that had no way and is as it was loses none: looked for again, which is soon
+        // done, without making the others be.
+        let lost = requests.filter {
+            kept[$0.key] == nil && !(was[$0.key] == $0 && before.routes[$0.key] == nil)
+        }.count
+        return lost * 2 > requests.count ? [:] : kept
+    }
+
+    /// The lines whose way found before (`before`) a search of these keeps as it is (`find`): known before
+    /// the search is done, to draw them while it goes on.
+    static func stays(_ requests: [Request], boxes: [CGRect], cell: CGSize, from before: Found?) -> Set<String> {
+        guard let before, cell.width > 0, cell.height > 0, !requests.isEmpty else { return [] }
+        let grid = Field(boxes: boxes, cell: cell, lines: requests.flatMap { [$0.tailY, $0.landY] })
+        return Set(keeping(requests, boxes: boxes, cell: cell, from: before, on: grid).keys)
     }
 
     /// Whether a run of the way passes through any of the boxes.
@@ -562,8 +590,18 @@ nonisolated enum LineRouter {
 
     /// The point `fraction` of the way along the line.
     static func point(_ points: [CGPoint], at fraction: CGFloat) -> CGPoint {
+        point(points, lengths: lengths(points), at: fraction)
+    }
+
+    /// The length of each leg of `points`: for `point(_:lengths:at:)`, worked out once for a line
+    /// asked about at many places.
+    static func lengths(_ points: [CGPoint]) -> [CGFloat] {
+        zip(points, points.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }
+    }
+
+    /// `point(_:at:)` with the legs' lengths given (`lengths`).
+    static func point(_ points: [CGPoint], lengths: [CGFloat], at fraction: CGFloat) -> CGPoint {
         guard points.count > 1 else { return points.first ?? .zero }
-        let lengths = zip(points, points.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }
         var left = lengths.reduce(0, +) * min(max(fraction, 0), 1)
         for (i, length) in lengths.enumerated() {
             if left <= length, length > 0 {
@@ -708,4 +746,10 @@ struct RouteMemory {
         h.combine(boxSum)
         return h.finalize()
     }
+}
+
+/// A box as a set's key (`CGRect` is not `Hashable`).
+private struct BoxKey: Hashable {
+    let x, y, width, height: CGFloat
+    init(_ box: CGRect) { (x, y, width, height) = (box.minX, box.minY, box.width, box.height) }
 }

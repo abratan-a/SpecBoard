@@ -276,12 +276,10 @@ pub(crate) const GROUPS: [Group; 9] = [
         name: "mcpWrites.group.export.name",
         about: "",
         items: &[
-            Item {
-                id: "export_create",
-                name: "mcpWrites.item.exportCreate.name",
-                about: "",
-                default: State::Ask,
-            },
+            // Made, an export writes nowhere: its folder is `export.dir`'s and writing it
+            // `export_execute`'s, so one made with no one to ask hands its files on through
+            // `export_read`.
+            allowed("export_create", "mcpWrites.item.exportCreate.name", ""),
             Item {
                 id: "export_update",
                 name: "mcpWrites.item.exportUpdate.name",
@@ -1035,7 +1033,6 @@ mod tests {
                 "project_update.slug",
                 "project_update.main_tree",
                 "section_update.folder",
-                "export_create",
                 "export_update",
                 "export_delete",
                 "export.dir",

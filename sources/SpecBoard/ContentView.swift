@@ -57,6 +57,9 @@ struct CardCanvas: NSViewRepresentable {
     var onPicture: ((Data, GridPoint) -> Void)? = nil
     var onClickEmpty: () -> Void = {}
     var onDeleteRequest: (([String]) -> Void)? = nil
+    /// Told the canvas as it is made: the window's diagram, as `app_control` moves and pictures it
+    /// (`AppModel.canvasView`).
+    var onMade: (CardCanvasView) -> Void = { _ in }
     /// How the diagram lays its cards out (§12).
     var settings = LayoutSettings.standard
     /// Every card's width (§12).
@@ -73,9 +76,10 @@ struct CardCanvas: NSViewRepresentable {
     func makeNSView(context: Context) -> CardCanvasView {
         let view = CardCanvasView()
         view.curvesOnly = curvesOnly
+        view.searchesApart = true
         context.coordinator.arranged = layoutGeneration
         controller.attach(view)
-        WindowCapture.canvas = view
+        onMade(view)
         presses.wire(view)
         view.onMoveByHand = onMoveByHand
         view.keepsPlaces = keepsPlaces
@@ -223,29 +227,51 @@ struct CardCanvas: NSViewRepresentable {
 }
 
 struct ContentView: View {
-    @State private var model = AppModel(memory: .standard, readsOffMain: true)
+    /// What this window looks at: one window of the app's (`AppShared.app`), which holds the store and the
+    /// agents' connections for every window.
+    @State private var model = AppModel(memory: .standard, readsOffMain: true, shared: .app)
     @State private var graph = CardCanvasController()
     /// A card's connections diagram's canvas (`ConnectionsView`).
     @State private var connections = CardCanvasController()
-    @State private var hosts = RemoteHosts()
+    /// The hosts and the ways to their agents: the app's, one for every window.
+    private var hosts: RemoteHosts { model.shared.hosts }
     @Environment(\.colorScheme) private var colorScheme
     /// The window's undo, which the model puts what it writes on (⌘Z).
     @Environment(\.undoManager) private var undoManager
 
     private var theme: GraphTheme { colorScheme == .dark ? .dark : .light }
 
+    /// The panels of this window: open or shut and how wide, this window's alone, and kept for the next
+    /// window and launch (`WindowPanels`).
+    @State private var panels = WindowPanels()
     /// The nav panel on the left (a project's branches, sections and cards), from the top of the
-    /// window down: open unless it was shut, and kept (overview §13 「ウィンドウの形」).
-    @AppStorage("navigator.open") private var navPanelVisible = true
+    /// window down: open unless it was shut (overview §13 「ウィンドウの形」).
+    private var navPanelVisible: Bool {
+        get { panels.navigatorOpen }
+        nonmutating set { panels.navigatorOpen = newValue }
+    }
     /// The window's top: in full screen or not, how far its own buttons reach (`WindowChrome`).
     @State private var chrome = WindowChrome()
-    /// The nav panel's width, dragged at its edge and kept.
-    @AppStorage("navigator.width") private var navPanelWidth = PaneSplit.navPanelStart
+    /// The nav panel's width, dragged at its edge.
+    private var navPanelWidth: Double {
+        get { panels.navigatorWidth }
+        nonmutating set { panels.navigatorWidth = newValue }
+    }
     @State private var navPanelDragStart: CGFloat?
-    /// The property panel on the right: open or folded, and how wide — kept.
-    @AppStorage("properties.open") private var propertiesOpen = true
-    @AppStorage("properties.width") private var propertiesWidth = PaneSplit.propertiesStart
+    /// The property panel on the right: open or folded, and how wide.
+    private var propertiesOpen: Bool {
+        get { panels.propertiesOpen }
+        nonmutating set { panels.propertiesOpen = newValue }
+    }
+    private var propertiesWidth: Double {
+        get { panels.propertiesWidth }
+        nonmutating set { panels.propertiesWidth = newValue }
+    }
     @State private var propertiesDragStart: CGFloat?
+    /// The panels' widths while one of them is dragged: kept once the drag ends, not at each step of it.
+    @State private var dragWidths: (nav: Double, properties: Double)?
+    /// The cards drawn now (`drawnSchemaIds`), worked out again only when the section or the filters change.
+    @State private var drawnKept = DrawnKept()
 
     /// The relation panel's filter window (線の引き方・セクション外・種別), open or not. The kinds
     /// of line are switched at the diagram's top (`LineSwitches`, `DiagramFrame`).
@@ -256,16 +282,6 @@ struct ContentView: View {
     /// Read here so every body in this file re-renders when it changes.
     private var typography: Typography { Typography.shared }
     private var updater: Updater { Updater.shared }
-
-    /// Why the card asked for was refused, said under its name until the name is changed.
-    @State private var draftRefusal: String?
-    @State private var draftSchemaName = ""
-    @State private var draftSchemaLabel = ""
-    @State private var draftSchemaKind = SchemaKind.entity.rawValue
-    /// A data card's shape chosen (its id).
-    @State private var draftShape = ""
-    /// The ui section a new frame is to hold, by id.
-    @State private var draftFrameTarget = ""
 
     /// What a card drawn as a document shows on the diagram, made now (`AppModel.documentTextNow`).
     static func documentText(_ shown: SchemaNode, of model: AppModel) -> String? {
@@ -312,11 +328,14 @@ struct ContentView: View {
                                     let most = max(PaneSplit.navPanelRange.lowerBound,
                                                    PaneSplit.room(window: window.size.width, navShown: true, properties: propertiesSeat)
                                                        - (propertiesSeat == .open ? widths.properties : 0))
-                                    navPanelWidth = Double(min(PaneSplit.navPanelWidth(Double(start + moved)), most))
                                     // What the other panel is seen to be, so it does not shrink further as this one is dragged.
-                                    if propertiesSeat == .open { propertiesWidth = Double(widths.properties) }
+                                    dragWidths = (Double(min(PaneSplit.navPanelWidth(Double(start + moved)), most)),
+                                                  propertiesSeat == .open ? Double(widths.properties) : propertiesWidth)
                                 },
-                                onDragNavPanelEnd: { navPanelDragStart = nil },
+                                onDragNavPanelEnd: {
+                                    navPanelDragStart = nil
+                                    keepDragWidths()
+                                },
                                 history: model
                             ) {
                                 // A card's row pressed once goes to where it is drawn through the model
@@ -365,10 +384,15 @@ struct ContentView: View {
         .frame(minWidth: WindowLeast.width, minHeight: WindowLeast.height)
         // Full screen is not something SwiftUI keeps across a quit; this does.
         .background(WindowStateKeeper())
+        // The window as the app sees it: in front, closed (`AppShared`).
+        .background(WindowKeeper(model: model))
+        // What the Window menu and Mission Control call it: there is no title bar to say it.
+        .navigationTitle(model.windowTitle)
         // Full screen or not, and the window's buttons in the middle of the top row.
         .background(WindowChromeKeeper(chrome: chrome))
-        // A `specboard://` link (`AppLink`): opened in this window, not in a new one.
-        .onOpenURL { model.openLink($0) }
+        // A `specboard://` link (`AppLink`): handed to the app, which opens it in the window that shows its
+        // project (not in a new one).
+        .onOpenURL { model.shared.openLink($0) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.reportWindows()
         }
@@ -378,7 +402,7 @@ struct ContentView: View {
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         // What 表示 and 編集 in the menu bar act on: the diagram, when it is up.
         .focusedSceneValue(\.diagram, (model.detail != nil && !model.atHome) || settingsPage != nil ? diagramActions : nil)
-        .sheet(item: $model.newSchemaRequest) { request in newSchemaPrompt(request) }
+        .sheet(item: $model.newSchemaRequest) { request in NewCardSheet(model: model, request: request) }
         .sheet(item: $model.mergeAsk) { request in MergeSheet(model: model, request: request) }
         .onAppear { model.undoManager = undoManager }
         .onChange(of: undoManager) { _, now in model.undoManager = now }
@@ -418,20 +442,9 @@ struct ContentView: View {
             if let id = model.selectedSchemaId {
                 go(to: id, field: model.selectedFieldId)
             }
-            // What the relays kept, which are gone, is forgotten.
-            MCPAccess.forgetRelaySettings()
-            // The agents' cores: their projects in the list while they are connected, and this window
-            // as their MCP's `app_control` sees it (in front or not).
-            model.isFront = { NSApp.isActive }
-            hosts.onCoreConnected = { model.agentConnected($0, at: $1) }
-            hosts.onCoreGone = { model.agentGone($0, said: $1) }
-            hosts.onRenamed = { model.agentRenamed($0, to: $1) }
-            hosts.start()
-            updater.start()
-            // The web views that take the documents' pictures, made ready once the window is up rather
-            // than as the first section with documents is shown.
-            try? await Task.sleep(for: .seconds(1))
-            DocSnapshots.shared.prewarm()
+            // What the app starts once a run: the agents' connections — their projects in every window's
+            // list while they are connected —, the updates.
+            model.shared.begin(updater: updater)
         }
         // Another project opened: its lines as its definitions draw them from the start — what was
         // switched by hand is not kept.
@@ -458,6 +471,11 @@ struct ContentView: View {
             model.focusRequest = nil
             model.focusRow = nil
         }
+        // What was typed in a field of the window that left the screen while it was written elsewhere: asked in a
+        // dialog, in the project and the tree it was typed in.
+        .asksTypedOverLeft { "\(model.detail?.project.id ?? "")\u{1F}\(model.openTree.id ?? "")" }
+        // Another hand's write on its way read first as a field writes what was typed: asked over, not written over.
+        .environment(\.readOnItsWay, { model.readOnItsWay() })
     }
 
     /// Go to a card: at once, or once the canvas has drawn the section it is in.
@@ -589,8 +607,16 @@ struct ContentView: View {
 
     /// The two panels' widths in a window `window` wide (`PaneSplit.widths`).
     private func panelWidths(in window: CGFloat) -> PaneSplit.Widths {
-        PaneSplit.widths(window: window, nav: navPanelWidth, navShown: navPanelVisible,
-                         properties: propertiesWidth, seat: propertiesSeat)
+        PaneSplit.widths(window: window, nav: dragWidths?.nav ?? navPanelWidth, navShown: navPanelVisible,
+                         properties: dragWidths?.properties ?? propertiesWidth, seat: propertiesSeat)
+    }
+
+    /// The widths a drag left, kept.
+    private func keepDragWidths() {
+        guard let dragWidths else { return }
+        navPanelWidth = dragWidths.nav
+        propertiesWidth = dragWidths.properties
+        self.dragWidths = nil
     }
 
     /// The property panel, when it is open: beside what is open, its edge dragged.
@@ -608,15 +634,19 @@ struct ContentView: View {
                                let most = max(PaneSplit.propertiesRange.lowerBound,
                                               PaneSplit.room(window: window, navShown: navPanelVisible, properties: .open)
                                                   - (navPanelVisible ? shown.nav : 0))
-                               propertiesWidth = Double(min(PaneSplit.propertiesWidth(Double(start - moved)), most))
                                // What the nav panel is seen to be, so it does not shrink further as this one is dragged.
-                               if navPanelVisible { navPanelWidth = Double(shown.nav) }
+                               dragWidths = (navPanelVisible ? Double(shown.nav) : navPanelWidth,
+                                             Double(min(PaneSplit.propertiesWidth(Double(start - moved)), most)))
                            },
-                           onDragEnd: { propertiesDragStart = nil })
+                           onDragEnd: {
+                               propertiesDragStart = nil
+                               keepDragWidths()
+                           })
                 // What the open branch removed, picked, is shown as it was: never changed. Nor is what a
                 // working directory's folder was read as: a file, or a folder open with nothing picked.
                 let fromFolder = model.isReadFromFolder(model.selectedSchemaId ?? model.shownSectionKey)
-                PropertyPanel(model: model, editable: !model.isReadOnly && model.goneShown == nil && !fromFolder)
+                PropertyPanel(model: model, editable: !model.isReadOnly && model.goneShown == nil && !fromFolder
+                                && !(model.selectedSchemaId.map(model.isComparing) ?? false))
                     .frame(width: panelWidths(in: window).properties)
             } else {
                 PanelStrip(arrow: .left, help: L10n[.Root.propertiesOpenHelp],
@@ -634,47 +664,8 @@ struct ContentView: View {
     }
 
     /// A card opened: the card editor its kind has (§13).
-    @ViewBuilder
     private func cardEditor(_ card: SchemaNode, _ shown: ProjectDetail) -> some View {
-        let detail = Self.editorDetail(model, shown: shown)
-        switch card.kind {
-        case .flow, .action:
-            FlowEditor(model: model, flow: card, detail: detail, editable: !model.isReadOnly)
-        case .note, .freedoc, .task:
-            NoteEditor(model: model, note: card, editable: !model.isReadOnly) { model.open(path: $0, from: $1) }
-        case .structdoc:
-            FormatDocEditor(model: model, doc: card, editable: !model.isReadOnly)
-        case .stackdoc:
-            StackDocEditor(model: model, doc: card, editable: !model.isReadOnly) { model.open(path: $0, from: $1) }
-        case .spec:
-            SpecEditor(model: model, doc: card, editable: !model.isReadOnly) { model.open(path: $0, from: $1) }
-        case .instance:
-            InstanceEditor(model: model, card: card, editable: !model.isReadOnly)
-        case .table:
-            TableEditor(model: model, card: card, editable: !model.isReadOnly)
-        case .svg, .html:
-            PageCardEditor(model: model, card: card, editable: !model.isReadOnly)
-        case .goal:
-            // A section card, as a flow is: its card map (the cards it holds are read from the
-            // whole project, wherever their section is).
-            GoalEditor(model: model, goal: card, detail: detail, editable: !model.isReadOnly)
-        case .custom where card.ownKind == WorkDirIds.fileKind:
-            // A working directory's file: what it holds, read only.
-            FileView(model: model, card: card)
-        case .custom:
-            // A kind the project defines: by its definition (`opens`) — a container on its card map, its
-            // body as a note's is written (`markdown`; its other fields in the property panel, as a
-            // task's), its fields and rows otherwise.
-            if card.kindDef?.opensAsNote == true {
-                NoteEditor(model: model, note: card, editable: !model.isReadOnly) { model.open(path: $0, from: $1) }
-            } else {
-                OwnCardEditor(model: model, card: card, detail: detail, editable: !model.isReadOnly)
-            }
-        default:
-            CardEditor(model: model, schema: card, editable: !model.isReadOnly) { id in
-                model.open(.card(id))
-            }
-        }
+        OpenCardEditor(model: model, card: card, detail: Self.editorDetail(model, shown: shown))
     }
 
     /// The menu bar's: zoom and fit on the card map shown, else on the relation panel; 整える and
@@ -693,22 +684,26 @@ struct ContentView: View {
             arrangeByLines: arrange.arrangeByLines,
             closesTabs: settingsPage == nil,
             closeTab: model.activeTab == nil ? nil : { model.closeTab() },
-            closeSettings: settingsPage == nil ? nil : { settingsPage = nil })
+            closeSettings: settingsPage == nil ? nil : { settingsPage = nil },
+            find: settingsPage == nil && model.canFind ? { model.find() } : nil,
+            findNext: settingsPage == nil && model.canFindStep ? { model.findNext() } : nil,
+            findPrevious: settingsPage == nil && model.canFindStep ? { model.findPrevious() } : nil)
     }
 
     /// Which schemas have a card right now. The list uses it to mark the rows that
     /// the filters have taken off the canvas, so clicking one is not a silent no-op.
     private var drawnSchemaIds: Set<String> {
         guard let detail = model.sectionDetail else { return [] }
-        return Set(visibleSchemas(detail, graph.filters).map(\.id))
+        return drawnKept.ids(detail, section: model.shownSectionKey, kinds: graph.filters.kinds)
     }
 
     // MARK: - The map tab's band
 
-    /// What only the map tab's band has before mermaid (`DiagramDefinition.bandTools`): the cards put
+    /// What only the map tab's band has before mermaid (`DiagramDefinition.bandTools`): 全体を表示, the cards put
     /// there for a look, and a ui section's switches for what its map lays over its parts.
     @ViewBuilder
     private var mapBandTools: some View {
+        FitButton(diagram: graph)
         temporaryChip
         if model.shownUiSection != nil {
             tagsToggle
@@ -969,121 +964,27 @@ struct ContentView: View {
         .background(Color.secondary.opacity(0.12))
     }
 
-    /// The kinds a new card can be here: what the section on screen holds — any, in
-    /// the free section — the project's own kinds too (`AppModel.offeredKinds`).
-    private var offeredKinds: [String] { model.offeredKinds }
-
-    /// A new card in the section on screen: its name, the name people read, its kind.
-    private func newSchemaPrompt(_ request: AppModel.NewSchemaRequest) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(L10n[.Root.newCardTitle]).font(.app(13, weight: .semibold))
-            if let section = model.shownSection, let detail = model.detail, detail.sections.count > 1 {
-                Text(L10n[.Root.newCardInSection(detail.directory.shownFromTop(section: section.id))])
-                    .font(.app(11)).foregroundStyle(.secondary)
-            }
-            TextField(L10n[.Root.newCardNamePlaceholder], text: $draftSchemaName)
-                .textFieldStyle(.roundedBorder)
-                .font(.app(12, design: .monospaced))
-                .frame(width: 300)
-                .onChange(of: draftSchemaName) { draftRefusal = nil }
-            if let draftRefusal {
-                Text(draftRefusal).font(.app(10.5)).foregroundStyle(.red)
-                    .frame(width: 300, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            TextField(L10n[.Root.newCardLabelPlaceholder], text: $draftSchemaLabel)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 300)
-            // The project's own kinds beside the built-in ones: then a menu, as they may be many. A
-            // data card or a table is made by choosing its shape too.
-            let offered = offeredKinds
-            let picker = Picker("", selection: $draftSchemaKind) {
-                ForEach(offered, id: \.self) { name in
-                    Text(model.detail?.cardKinds[name]?.badge ?? name).tag(name)
-                }
-            }
-            .labelsHidden()
-            if offered.contains(where: { SchemaKind(rawValue: $0) == nil }) {
-                picker.pickerStyle(.menu).fixedSize()
-            } else {
-                picker.pickerStyle(.segmented)
-            }
-            if AppModel.asksForShape(draftSchemaKind) {
-                shapePicker()
-            }
-            if draftSchemaKind == SchemaKind.frame.rawValue {
-                HStack(spacing: 6) {
-                    Text(L10n[.Root.frameTargetTitle]).font(.app(11)).foregroundStyle(.secondary)
-                    FrameTargetPicker(model: model, at: model.shownSectionKey, chosen: draftFrameTarget) { draftFrameTarget = $0 }
-                }
-            }
-            HStack {
-                Spacer()
-                Button(L10n[.Common.actionCancelDialog]) { model.newSchemaRequest = nil }
-                    .keyboardShortcut(.cancelAction)
-                Button(L10n[.Common.actionAddItem]) {
-                    let refused = model.refusal {
-                        if draftSchemaKind == SchemaKind.instance.rawValue {
-                            model.createInstance(name: draftSchemaName, label: draftSchemaLabel, shape: draftShape)
-                        } else if draftSchemaKind == SchemaKind.table.rawValue {
-                            model.createTable(name: draftSchemaName, label: draftSchemaLabel, shape: draftShape)
-                        } else if draftSchemaKind == SchemaKind.frame.rawValue {
-                            model.createFrame(name: draftSchemaName, label: draftSchemaLabel, target: draftFrameTarget)
-                        } else {
-                            model.createSchema(name: draftSchemaName, label: draftSchemaLabel, kindName: draftSchemaKind)
-                        }
-                    }
-                    if let refused {
-                        draftRefusal = refused
-                    } else {
-                        model.newSchemaRequest = nil
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(PathText.nameProblem(PathText.trimmed(draftSchemaName)) != nil
-                          || (AppModel.asksForShape(draftSchemaKind) && draftShape.isEmpty)
-                          || (draftSchemaKind == SchemaKind.frame.rawValue && draftFrameTarget.isEmpty))
-            }
-        }
-        .padding(18)
-        .onAppear {
-            draftSchemaName = ""
-            draftSchemaLabel = ""
-            let offered = offeredKinds
-            draftShape = model.instanceShapes.first?.id ?? ""
-            draftFrameTarget = model.frameTargets(at: model.shownSectionKey).first?.id ?? ""
-            draftSchemaKind = request.kind.map(\.rawValue).flatMap { offered.contains($0) ? $0 : nil }
-                ?? offered.first ?? SchemaKind.entity.rawValue
-        }
-    }
-
-    /// The project's entities and values to make a data card of, or a table of their data, by their
-    /// sections (none of the enums, stores, flows or documents).
-    private func shapePicker() -> some View {
-        let shapes = model.instanceShapes
-        let sections = shapes.map(\.section).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        return HStack(spacing: 6) {
-            Text(L10n[.Root.shapeTitle]).font(.app(11)).foregroundStyle(.secondary)
-            Picker("", selection: $draftShape) {
-                ForEach(sections, id: \.self) { section in
-                    Section(section) {
-                        ForEach(shapes.filter { $0.section == section }, id: \.id) { shape in
-                            Text(shape.path).tag(shape.id)
-                        }
-                    }
-                }
-            }
-            .labelsHidden().pickerStyle(.menu).fixedSize()
-            .help(L10n[.Root.shapeHelp])
-            if shapes.isEmpty {
-                Text(L10n[.Root.shapeNone]).font(.app(11)).foregroundStyle(.secondary)
-            }
-        }
-    }
-
     // MARK: - Settings
 
     /// The settings, open over the whole window at this item; nil when shut. Opened from
     /// the top bar's 設定 and MCP (`TopBar`).
     @State private var settingsPage: SettingsPage?
+}
+
+/// The cards a section draws with the filters on (`visibleSchemas`), kept while the project read, the section and the
+/// kinds switched on stay the same: the window's body asks for them each time it is drawn again, as it is for a card
+/// picked.
+final class DrawnKept {
+    private var key: (stamp: Int, section: String, kinds: Set<SchemaKind>, cards: Int)?
+    private var ids: Set<String> = []
+
+    func ids(_ detail: ProjectDetail, section: String, kinds: Set<SchemaKind>) -> Set<String> {
+        if let key, key.stamp == detail.stamp, key.section == section, key.kinds == kinds,
+           key.cards == detail.schemas.count { return ids }
+        var filters = GraphFilters()
+        filters.kinds = kinds
+        ids = Set(visibleSchemas(detail, filters).map(\.id))
+        key = (detail.stamp, section, kinds, detail.schemas.count)
+        return ids
+    }
 }

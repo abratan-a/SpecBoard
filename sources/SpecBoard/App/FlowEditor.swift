@@ -118,6 +118,7 @@ struct FlowEditor: View {
                     presses: presses(drawn),
                     onMove: { id, at in model.moveNodeByHand(flow.id, FlowCardMap.node(of: id), to: at) },
                     onClickEmpty: { model.clearRow() },
+                    marks: FlowCardMap.marks(drawn, in: detail, model.shownMarks),
                     drawnLines: ways.isEmpty ? Line.flowWays : ways),
                     hint: L10n[.Flow.mapHint])
             }

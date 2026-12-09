@@ -5,7 +5,7 @@
 
 use crate::common;
 
-use common::{checked, ok, refused, script_store, text_in};
+use common::{checked, ok, op, project_id, refused, script_store, text_in};
 use serde_json::{Value, json};
 use specboard_core::Core;
 
@@ -1186,4 +1186,66 @@ fn the_check_names_the_groups_it_says_that_are_there_by_design() {
     assert!(page.get("next").is_some(), "{page}");
     assert_eq!(page["groups"], list["groups"], "{page}");
     assert_eq!(page["counts"], list["counts"], "{page}");
+}
+
+/// The list of the branches holds each against main: main is typed once for them all, not once a
+/// branch — a project's every card each time — and each branch once.
+#[test]
+fn branch_list_types_main_once() {
+    let core = core();
+    let names = ["a", "b", "c", "d", "e"];
+    for name in names {
+        ok(&core, "branch_create", json!({"target": name}));
+        ok(
+            &core,
+            "card_update",
+            json!({"branch": name, "target": "Schemas:Customer", "value": {"label": name}}),
+        );
+    }
+    let before = specboard_core::trees_typed_on_this_thread();
+    let listed = ok(&core, "branch_list", json!({}));
+    let after = specboard_core::trees_typed_on_this_thread();
+    let rows = listed["branches"].as_array().unwrap();
+    assert_eq!(after.0 - before.0, 1, "main の型付け: {listed}");
+    assert_eq!(
+        after.1 - before.1,
+        rows.len() as u64,
+        "branch の型付け: {listed}"
+    );
+    for name in names {
+        let row = rows.iter().find(|r| r["branch"] == name).unwrap();
+        assert_eq!(row["changes"], 1, "{listed}");
+        assert!(row.get("mainMoved").is_none(), "{listed}");
+    }
+}
+
+#[test]
+fn commits_after_reads_only_the_newer_ones() {
+    let core = core();
+    for n in 1..=5 {
+        ok(
+            &core,
+            "card_create",
+            json!({"target": format!("Schemas:Card{n}"), "value": {"kind": "entity"}}),
+        );
+    }
+    let project = project_id(&core);
+    let seqs = |request: Value| -> Vec<i64> {
+        op(&core, request)["result"]["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["seq"].as_i64().unwrap())
+            .collect()
+    };
+    let all = seqs(json!({"op": "commits", "project": project}));
+    assert!(all.len() >= 5, "{all:?}");
+    assert!(
+        all.windows(2).all(|w| w[0] > w[1]),
+        "新しい順ではない: {all:?}"
+    );
+    // Newest first: the third of the five writes is the third from the top.
+    let third = all[2];
+    let after = seqs(json!({"op": "commits", "project": project, "after": third}));
+    assert_eq!(after, all[..2], "after {third}");
 }

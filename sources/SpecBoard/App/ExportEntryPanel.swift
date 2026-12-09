@@ -182,7 +182,7 @@ struct ExportEntryProperties: View {
                     let named = ExportEntryPanel.names(in: typed)
                     if named != (list ?? []) { changeLeaving([name: named.isEmpty ? NSNull() : named as Any]) }
                 })
-                .id("export-\(name)-\(key)-\(written)")
+                .id("export-\(name)-\(key)")
             } else if written.isEmpty {
                 Text(L10n[.Export.panelAll]).foregroundStyle(.tertiary)
             } else {

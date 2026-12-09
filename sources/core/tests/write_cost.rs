@@ -610,7 +610,7 @@ fn flows_made_with_their_nodes_in_one_call_work_the_project_out_once() {
                 ok(
                     &core,
                     "card_read",
-                    json!({"target": format!("Charts/Shop:Many{f}.{node}")}),
+                    json!({"target": format!("Charts/Shop:Many{f}.{node}"), "value": {"include": ["at"]}}),
                 )["topLeft"]
                     .clone()
             })

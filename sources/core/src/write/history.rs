@@ -459,7 +459,7 @@ fn frozen_of(
     ids: &[&str],
 ) -> Result<Vec<(String, String, Option<String>)>, String> {
     let mut stmt = conn
-        .prepare("SELECT tbl, row_id, before FROM commit_rows WHERE commit_id = ? AND tbl LIKE 'frozen:%'")
+        .prepare_cached("SELECT tbl, row_id, before FROM commit_rows WHERE commit_id = ? AND tbl LIKE 'frozen:%'")
         .map_err(db)?;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -569,33 +569,53 @@ pub fn commits_before(
     before: Option<i64>,
     limit: i64,
 ) -> Result<Vec<Commit>, String> {
+    commits_between(conn, project, tree, before.unwrap_or(i64::MAX), -1, limit)
+}
+
+/// The tree's commits after `after` (its seq), the newest first, up to `limit`: what a window that holds
+/// the commits up to `after` lacks.
+pub fn commits_after(
+    conn: &Connection,
+    project: &str,
+    tree: &str,
+    after: i64,
+    limit: i64,
+) -> Result<Vec<Commit>, String> {
+    commits_between(conn, project, tree, i64::MAX, after, limit)
+}
+
+fn commits_between(
+    conn: &Connection,
+    project: &str,
+    tree: &str,
+    below: i64,
+    above: i64,
+    limit: i64,
+) -> Result<Vec<Commit>, String> {
     let mut stmt = conn
-        .prepare(
-            "SELECT id, seq, at, author_kind, author, kind, name, reverted FROM commits WHERE project_id = ? AND branch_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
+        .prepare_cached(
+            "SELECT id, seq, at, author_kind, author, kind, name, reverted FROM commits WHERE project_id = ? AND branch_id = ? AND seq < ? AND seq > ? ORDER BY seq DESC LIMIT ?",
         )
         .map_err(db)?;
     let mut out = stmt
-        .query_map(
-            params![project, tree, before.unwrap_or(i64::MAX), limit],
-            |r| {
-                Ok(Commit {
-                    id: r.get(0)?,
-                    seq: r.get(1)?,
-                    at: r.get(2)?,
-                    author_kind: r.get(3)?,
-                    author: r.get(4)?,
-                    kind: r.get(5)?,
-                    name: commit_name_said(&r.get::<_, String>(5)?, r.get(6)?),
-                    reverted: r.get::<_, i64>(7)? != 0,
-                    lines: Vec::new(),
-                })
-            },
-        )
+        .query_map(params![project, tree, below, above, limit], |r| {
+            Ok(Commit {
+                id: r.get(0)?,
+                seq: r.get(1)?,
+                at: r.get(2)?,
+                author_kind: r.get(3)?,
+                author: r.get(4)?,
+                kind: r.get(5)?,
+                name: commit_name_said(&r.get::<_, String>(5)?, r.get(6)?),
+                reverted: r.get::<_, i64>(7)? != 0,
+                lines: Vec::new(),
+            })
+        })
         .map_err(db)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(db)?;
     let mut stmt = conn
-        .prepare("SELECT kind, target_type, target_id, summary, text_key, text_values FROM commit_lines WHERE commit_id = ? ORDER BY idx")
+        .prepare_cached("SELECT kind, target_type, target_id, summary, text_key, text_values FROM commit_lines WHERE commit_id = ? ORDER BY idx")
         .map_err(db)?;
     for commit in &mut out {
         commit.lines = stmt
@@ -636,7 +656,7 @@ impl Tx<'_> {
         let range: Vec<Undone> = {
             let mut stmt = self
                 .tx
-                .prepare("SELECT id, seq, author_kind, author FROM commits WHERE project_id = ? AND branch_id = ? AND seq > ? ORDER BY seq")
+                .prepare_cached("SELECT id, seq, author_kind, author FROM commits WHERE project_id = ? AND branch_id = ? AND seq > ? ORDER BY seq")
                 .map_err(db)?;
             stmt.query_map(params![project, tree, seq], |r| {
                 Ok(Undone {
@@ -690,7 +710,7 @@ impl Tx<'_> {
         {
             let mut stmt = self
                 .tx
-                .prepare("SELECT tbl, row_id, before FROM commit_rows WHERE commit_id = ?")
+                .prepare_cached("SELECT tbl, row_id, before FROM commit_rows WHERE commit_id = ?")
                 .map_err(db)?;
             for commit in &range {
                 let rows = stmt
@@ -1010,7 +1030,7 @@ impl Tx<'_> {
     pub fn kept(&self, commit: &str) -> Result<Vec<(Table, String, Option<Seen>)>, String> {
         let mut stmt = self
             .tx
-            .prepare("SELECT tbl, row_id, before FROM commit_rows WHERE commit_id = ?")
+            .prepare_cached("SELECT tbl, row_id, before FROM commit_rows WHERE commit_id = ?")
             .map_err(db)?;
         let rows = stmt
             .query_map([commit], |r| {
@@ -1100,7 +1120,7 @@ pub fn around(
     };
     let kept: Vec<(String, String, Before)> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT tbl, row_id, before FROM commit_rows WHERE commit_id = ? ORDER BY rowid",
             )
             .map_err(db)?;
@@ -1110,10 +1130,16 @@ pub fn around(
             .map_err(db)?
     };
     let mut stmt = conn
-        .prepare(
-            "SELECT c.seq, r.before FROM commit_rows r JOIN commits c ON c.id = r.commit_id
+        .prepare_cached(
+            "SELECT c.seq FROM commit_rows r JOIN commits c ON c.id = r.commit_id
               WHERE c.project_id = ? AND c.branch_id = ? AND c.seq > ? AND r.tbl = ? AND r.row_id = ?
               ORDER BY c.seq",
+        )
+        .map_err(db)?;
+    let mut next = conn
+        .prepare_cached(
+            "SELECT r.before FROM commit_rows r JOIN commits c ON c.id = r.commit_id
+              WHERE c.project_id = ? AND c.branch_id = ? AND c.seq = ? AND r.tbl = ? AND r.row_id = ?",
         )
         .map_err(db)?;
     let mut out = Vec::new();
@@ -1121,20 +1147,20 @@ pub fn around(
         let Some(table_of) = Table::of(&table) else {
             continue;
         };
-        let mut later: Vec<(i64, Before)> = stmt
-            .query_map(params![project, tree, seq, table, id], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+        let later_seqs: Vec<i64> = stmt
+            .query_map(params![project, tree, seq, table, id], |r| r.get(0))
             .map_err(db)?
             .collect::<Result<_, _>>()
             .map_err(db)?;
-        let later_seqs = later.iter().map(|(s, _)| *s).collect();
-        // What it was after: as the next commit that wrote it kept it. Only that one is read whole.
-        let after = match later.is_empty() {
-            true => None,
-            false => Some(crate::store::parse(
-                later.swap_remove(0).1.text(conn)?.as_deref(),
-            )),
+        // What it was after: as the next commit that wrote it kept it. Only that one is read.
+        let after = match later_seqs.first() {
+            None => None,
+            Some(first) => {
+                let kept: Before = next
+                    .query_row(params![project, tree, first, table, id], |r| r.get(0))
+                    .map_err(db)?;
+                Some(crate::store::parse(kept.text(conn)?.as_deref()))
+            }
         };
         out.push(Around {
             table: table_of,
@@ -1571,7 +1597,7 @@ impl Tx<'_> {
         {
             let mut stmt = self
                 .tx
-                .prepare(
+                .prepare_cached(
                     "SELECT r.tbl, r.row_id, r.before FROM commit_rows r JOIN commits c ON c.id = r.commit_id
                       WHERE c.project_id = ? AND c.branch_id = ? AND c.seq >= ? ORDER BY c.seq, r.rowid",
                 )
@@ -1729,7 +1755,7 @@ impl Tx<'_> {
         {
             let mut stmt = self
                 .tx
-                .prepare(
+                .prepare_cached(
                     "SELECT l.target_id FROM commit_lines l JOIN branches b ON b.id = l.target_id
                      WHERE l.commit_id = ? AND l.kind = 'branch.merge' AND b.project_id = ? AND b.archived_at IS NOT NULL",
                 )

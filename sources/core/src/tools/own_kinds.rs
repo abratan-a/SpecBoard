@@ -639,7 +639,7 @@ fn rename_all(
 ) -> Result<Vec<usize>, Vec<String>> {
     let fail = |e: String| vec![e];
     let mut stmt = conn
-        .prepare("SELECT branch_id, id, doc, base FROM card_docs WHERE project_id = ?")
+        .prepare_cached("SELECT branch_id, id, doc, base FROM card_docs WHERE project_id = ?")
         .map_err(|e| fail(sql(e)))?;
     let rows: Vec<(String, String, Option<String>, Option<String>)> = stmt
         .query_map([project], |r| {
@@ -742,7 +742,7 @@ fn rename_all(
     // being the project's.
     if write {
         let mut stmt = conn
-            .prepare("SELECT branch_id, id, doc FROM branch_frozen WHERE project_id = ? AND tbl = 'card_docs' AND doc IS NOT NULL")
+            .prepare_cached("SELECT branch_id, id, doc FROM branch_frozen WHERE project_id = ? AND tbl = 'card_docs' AND doc IS NOT NULL")
             .map_err(|e| fail(sql(e)))?;
         let kept: Vec<(String, String, Option<String>)> = stmt
             .query_map([project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -828,7 +828,7 @@ fn vias_written(definition: &mut Value, vias: &[String]) {
 /// rows' — each said as its node's name.
 fn via_uses(conn: &Connection, project: &str, via: &str) -> Result<Vec<String>, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT name, doc FROM card_docs WHERE project_id = ? AND removed = 0 AND doc IS NOT NULL ORDER BY branch_id, name",
         )
         .map_err(sql)?;

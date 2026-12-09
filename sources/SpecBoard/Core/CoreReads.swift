@@ -54,13 +54,22 @@ extension CoreClient {
     }
 
     nonisolated func layout(_ project: String) throws -> LayoutSettings {
-        let read = try request(LayoutRow.self, "layout", ["project": project])
-        return LayoutSettings(size: CardSize(rows: read.size.rows, width: read.size.width),
-                              margin: read.margin, docView: read.docView)
+        try asked(Self.layoutAsk(project))
+    }
+
+    nonisolated static func layoutAsk(_ project: String) -> Ask<LayoutSettings> {
+        .decoded("layout", ["project": project], as: LayoutRow.self) { read in
+            LayoutSettings(size: CardSize(rows: read.size.rows, width: read.size.width),
+                           margin: read.margin, docView: read.docView)
+        }
     }
 
     nonisolated func writingRules(_ project: String) throws -> [String: String] {
-        try request(RulesRow.self, "writing_rules", ["project": project]).rules
+        try asked(Self.writingRulesAsk(project))
+    }
+
+    nonisolated static func writingRulesAsk(_ project: String) -> Ask<[String: String]> {
+        .decoded("writing_rules", ["project": project], as: RulesRow.self) { $0.rules }
     }
 
     func projectSize(_ project: String) throws -> ProjectSize {
@@ -79,8 +88,15 @@ extension CoreClient {
     /// What a branch marks (`branch_marks`); what it removed read as the project's cards are, with the
     /// project's kinds (`kinds`).
     nonisolated func branchMarks(_ project: String, branch: String?, kinds: CardKinds = CardKinds()) throws -> BranchMarks {
-        guard let branch, branch != Board.id else { return BranchMarks() }
-        let read = try request(MarksRow.self, "branch_marks", ["project": project, "branch": branch])
+        try asked(Self.branchMarksAsk(project, branch: branch, kinds: kinds))
+    }
+
+    nonisolated static func branchMarksAsk(_ project: String, branch: String?, kinds: CardKinds = CardKinds()) -> Ask<BranchMarks> {
+        guard let branch, branch != Board.id else { return .known(BranchMarks()) }
+        return .decoded("branch_marks", ["project": project, "branch": branch], as: MarksRow.self) { marks($0, kinds: kinds) }
+    }
+
+    private nonisolated static func marks(_ read: MarksRow, kinds: CardKinds) -> BranchMarks {
         let gone = read.gone ?? GoneRow()
         let sections = gone.sections.map(\.section)
         return BranchMarks(changed: Set(read.changed), made: Set(read.made), removed: Set(read.removed ?? []),
@@ -90,14 +106,38 @@ extension CoreClient {
                            gone: BranchMarks.Gone(cards: WholeCard.shown(gone.schemas, inner: gone.inner, ghosts: gone.ghosts,
                                                                          sections: sections, kinds: kinds),
                                                   ghosts: gone.ghosts, nodes: gone.inner, sections: sections),
-                           mainMoved: read.mainMoved ?? 0)
+                           mainMoved: read.mainMoved ?? 0, parts: read.parts ?? [:])
+    }
+
+    /// A card the branch holds against what it was when the branch copied it (`card_compare`): what it was
+    /// read as the project's cards are, in the sections and with the kinds the tree has (`sections`, `kinds`).
+    nonisolated func cardCompare(_ project: String, branch: String, card: String, sections: [ProjectSection] = [],
+                                 kinds: CardKinds = CardKinds()) throws -> CardComparison {
+        try asked(Self.cardCompareAsk(project, branch: branch, card: card, sections: sections, kinds: kinds))
+    }
+
+    nonisolated static func cardCompareAsk(_ project: String, branch: String, card: String,
+                                           sections: [ProjectSection] = [],
+                                           kinds: CardKinds = CardKinds()) -> Ask<CardComparison> {
+        .decoded("card_compare", ["project": project, "branch": branch, "card": card], as: CompareRow.self) { read in
+            CardComparison(changed: read.changed ?? false, made: read.made ?? false,
+                           base: read.base.flatMap { WholeCard.shown([$0], sections: sections, kinds: kinds).first },
+                           parts: read.parts ?? [], mainChanged: read.mainChanged ?? false)
+        }
     }
 
     /// Section → what stands there for another section → its cell: other sections' cards by
     /// id, section ghosts by their id on the diagram (`SectionGhosts.prefix` and the section); and the
     /// groups on every diagram, a section's map or a container's card map, by the diagram's id.
     nonisolated func sectionPositions(_ project: String, branch: String?) throws -> MapPlaces {
-        let read = try request(PositionsRow.self, "section_positions", ["project": project, "branch": branch ?? ""])
+        try asked(Self.sectionPositionsAsk(project, branch: branch))
+    }
+
+    nonisolated static func sectionPositionsAsk(_ project: String, branch: String?) -> Ask<MapPlaces> {
+        .decoded("section_positions", ["project": project, "branch": branch ?? ""], as: PositionsRow.self, places)
+    }
+
+    private nonisolated static func places(_ read: PositionsRow) -> MapPlaces {
         var out = MapPlaces()
         out.positions = read.positions.mapValues { $0.mapValues { CGPoint(x: $0.x, y: $0.y) } }
         for (view, ghosts) in read.sectionGhosts ?? [:] {
@@ -115,14 +155,28 @@ extension CoreClient {
     // MARK: - History
 
     nonisolated func commits(_ project: String, branch: String?, limit: Int = 200) throws -> [CommitInfo] {
-        try request(Listed<CommitRow>.self, "commits", ["project": project, "branch": branch ?? "", "limit": limit])
-            .items(\.commits).map { $0.info(project: project, branch: branch) }
+        try asked(Self.commitsAsk(project, branch: branch, limit: limit))
+    }
+
+    /// `after`: only the commits since that seq — what a window holding the rest lacks.
+    nonisolated static func commitsAsk(_ project: String, branch: String?, limit: Int = 200,
+                                       after: Int? = nil) -> Ask<[CommitInfo]> {
+        var fields: [String: Any] = ["project": project, "branch": branch ?? "", "limit": limit]
+        if let after { fields["after"] = after }
+        return .decoded("commits", fields, as: Listed<CommitRow>.self) {
+            $0.items(\.commits).map { $0.info(project: project, branch: branch) }
+        }
     }
 
     nonisolated func holds(_ project: String, branch: String?) throws -> [Hold] {
-        try request(Listed<HoldRow>.self, "holds", ["project": project, "branch": branch ?? ""]).items(\.holds)
-            .map { Hold(projectId: project, branchId: branch, holder: $0.holder, token: $0.token, since: $0.since,
-                        fromSeq: $0.fromSeq, commitId: nil, client: $0.client ?? "") }
+        try asked(Self.holdsAsk(project, branch: branch))
+    }
+
+    nonisolated static func holdsAsk(_ project: String, branch: String?) -> Ask<[Hold]> {
+        .decoded("holds", ["project": project, "branch": branch ?? ""], as: Listed<HoldRow>.self) {
+            $0.items(\.holds).map { Hold(projectId: project, branchId: branch, holder: $0.holder, token: $0.token, since: $0.since,
+                                         fromSeq: $0.fromSeq, commitId: nil, client: $0.client ?? "") }
+        }
     }
 
     func commitChanges(_ project: String, branch: String?, seq: Int) throws -> [CommitChange] {
@@ -140,7 +194,11 @@ extension CoreClient {
     // MARK: - Merges and requests
 
     nonisolated func mergeRequests(_ project: String) throws -> [MergeRequest] {
-        try request(Listed<RequestRow>.self, "merge_requests", ["project": project]).items(\.requests).map(\.request)
+        try asked(Self.mergeRequestsAsk(project))
+    }
+
+    nonisolated static func mergeRequestsAsk(_ project: String) -> Ask<[MergeRequest]> {
+        .decoded("merge_requests", ["project": project], as: Listed<RequestRow>.self) { $0.items(\.requests).map(\.request) }
     }
 
     func mergePreview(_ project: String, source: String?, target: String?, take: MergeTake) throws -> MergePreview {
@@ -326,6 +384,13 @@ nonisolated private struct MarksRow: Decodable {
     var removed, sectionsRemoved: [String]?
     var gone: GoneRow?
     var mainMoved: Int?
+    var parts: [String: [ComparePart]]?
+}
+
+nonisolated private struct CompareRow: Decodable {
+    var changed, made, mainChanged: Bool?
+    var base: WholeCard?
+    var parts: [ComparePart]?
 }
 
 /// What a branch removed, in `project_detail`'s parts (`branch_marks`'s `gone`).

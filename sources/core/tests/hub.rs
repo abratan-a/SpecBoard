@@ -148,7 +148,12 @@ struct User {
 }
 
 fn user() -> User {
-    let core = Core::open(common::script_store()).unwrap();
+    user_in(common::script_store())
+}
+
+/// A user of the store at `store`.
+fn user_in(store: std::path::PathBuf) -> User {
+    let core = Core::open(store).unwrap();
     let way = Arc::new(Way::default());
     core.set_hub(way.clone());
     state(&core, MAC.into(), true, members());
@@ -459,6 +464,32 @@ fn an_owner_away_or_of_another_build_is_refused_without_being_asked() {
         u.ok("project_list", json!({}))["projects"],
         json!([{"project": "Shop", "owner": "Server", "access": "write"}])
     );
+    u.ok("card_list", json!({"project": "Shop"}));
+    assert_eq!(u.way.handed().len(), 1);
+}
+
+#[test]
+fn a_link_told_up_is_kept_even_when_the_write_fails() {
+    let store = common::script_store();
+    let u = user_in(store.clone());
+    u.told_shop(SERVER, "shop-srv");
+    u.grant(SERVER, "shop-srv", json!("write"));
+    state(&u.core, MAC.into(), false, json!([]));
+    // The member list is not written this time.
+    rusqlite::Connection::open(&store)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stop_members BEFORE INSERT ON hub_members \
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END;",
+        )
+        .unwrap();
+
+    let said = op(
+        &u.core,
+        json!({"op": "hub_state", "self": MAC, "build": BUILD, "up": true, "members": members()}),
+    );
+    assert!(said.get("error").is_some(), "{said}");
+    // Linked all the same: a call is handed to its owner, not refused as unlinked.
     u.ok("card_list", json!({"project": "Shop"}));
     assert_eq!(u.way.handed().len(), 1);
 }

@@ -8,7 +8,8 @@ import SwiftUI
 /// longest option, and one held at that width (`.fixedSize()`) pushed the whole of the panel's
 /// content wider than the panel — over the diagram on the left, off the screen on the right.
 ///
-/// `segmented`: a radio's options side by side while they fit the column, the menu when they do not.
+/// `segmented`: a radio's options side by side while they fit the column, each in the words the button would say,
+/// and the menu when they do not.
 struct FittingChoice: View {
     /// One option: the value it writes, what the menu says of it, and what the button says
     /// when it is the one chosen (its text when nil).
@@ -35,7 +36,7 @@ struct FittingChoice: View {
         if segmented {
             ViewThatFits(in: .horizontal) {
                 Picker("", selection: $selection) {
-                    ForEach(options, id: \.tag) { Text($0.text).tag($0.tag) }
+                    ForEach(options, id: \.tag) { Text($0.short ?? $0.text).tag($0.tag) }
                 }
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
                 menu

@@ -249,7 +249,12 @@ fn a_value_put_in_a_text_reads_as_its_value_in_markdown() {
 #[test]
 fn a_list_with_nothing_included_is_each_cards_path_kind_and_label() {
     let core = Core::open(script_store()).unwrap();
-    let whole = ok(&core, "card_list", json!({"value": {"limit": 200}})).to_string();
+    let whole = ok(
+        &core,
+        "card_list",
+        json!({"value": {"limit": 200, "include": ["fields"]}}),
+    )
+    .to_string();
     let lean = ok(
         &core,
         "card_list",
@@ -261,7 +266,9 @@ fn a_list_with_nothing_included_is_each_cards_path_kind_and_label() {
         "{first}"
     );
     assert!(
-        first.get("fields").is_none() && first.get("body").is_none(),
+        ["fields", "body", "description", "tags"]
+            .iter()
+            .all(|k| first.get(*k).is_none()),
         "{first}"
     );
     assert!(

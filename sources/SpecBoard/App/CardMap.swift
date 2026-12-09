@@ -26,18 +26,25 @@ struct CardMapBar<Leading: View, Tools: View, Modes: View>: View {
     @ViewBuilder var modes: Modes
 
     var body: some View {
-        CardBar(kind: card.kind, badge: badge, name: card.name, label: card.label) {
-            leading
-        } tools: {
-            tools
-            Button(action: fit) {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
+        VStack(spacing: 0) {
+            CardBar(kind: card.kind, badge: badge, name: card.name, label: card.label) {
+                leading
+            } tools: {
+                tools
+                Button(action: fit) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                }
+                    .buttonStyle(.borderless)
+                    .help(L10n[.Diagram.helpFit])
+                modes
+                CardTools(model: model, card: card, editable: editable) { model.open(.card($0)) }
             }
-                .buttonStyle(.borderless)
-                .help(L10n[.Diagram.helpFit])
-            modes
-            CardTools(model: model, card: card, editable: editable) { model.open(.card($0)) }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            if model.isComparing(card.id) {
+                // Compared: what changed is listed in the property panel, the band's arrows going through it.
+                Divider()
+                CompareBand(model: model, card: card, closed: false)
+            }
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
     }
 }

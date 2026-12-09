@@ -101,7 +101,7 @@ pub(crate) fn exports_of(
     let mut sections: Vec<Section> = Vec::new();
     {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, parent_id, doc FROM section_docs WHERE project_id = ? AND branch_id = '' AND removed = 0 ORDER BY rowid",
             )
             .map_err(sql)?;
@@ -128,7 +128,7 @@ pub(crate) fn exports_of(
     let mut cards: Vec<Card> = Vec::new();
     {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, section_id, kind, doc FROM card_docs WHERE project_id = ? AND branch_id = '' AND removed = 0 ORDER BY rowid",
             )
             .map_err(sql)?;
@@ -508,7 +508,7 @@ fn carry_folder(conn: &Connection, project: &str, dir: &str, export: &str) -> Re
 pub(crate) fn carry_all(conn: &Connection) -> Result<(), String> {
     let rows: Vec<(String, String)> = {
         let mut stmt = conn
-            .prepare("SELECT id, exports FROM projects WHERE exports IS NOT NULL AND exports LIKE '%\"dir\"%'")
+            .prepare_cached("SELECT id, exports FROM projects WHERE exports IS NOT NULL AND exports LIKE '%\"dir\"%'")
             .map_err(sql)?;
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(sql)?
@@ -542,7 +542,9 @@ pub(crate) fn carry_all(conn: &Connection) -> Result<(), String> {
 /// Every project of a store made before, once.
 pub(crate) fn move_all(conn: &Connection) -> Result<(), String> {
     let projects: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM projects").map_err(sql)?;
+        let mut stmt = conn
+            .prepare_cached("SELECT id FROM projects")
+            .map_err(sql)?;
         stmt.query_map([], |r| r.get(0))
             .map_err(sql)?
             .collect::<Result<_, _>>()

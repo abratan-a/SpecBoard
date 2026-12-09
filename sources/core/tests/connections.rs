@@ -240,7 +240,12 @@ fn lines_are_written_whole_and_held_to_their_kinds() {
         json!({"line": "points", "from": "total", "to": "Schemas:Customer", "at": "id"})
     );
     // A line from the head is said by the card alone.
-    let referred = read(&core, "Docs:Spec")["referencedBy"].clone();
+    let referred = ok(
+        &core,
+        "card_read",
+        json!({"target": "Docs:Spec", "value": {"include": ["ref_by"]}}),
+    )["referencedBy"]
+        .clone();
     assert!(
         referred
             .as_array()
@@ -265,7 +270,7 @@ fn lines_are_written_whole_and_held_to_their_kinds() {
     );
     let said = each(json!({"line": "embed", "from": "status", "to": "Schemas:Customer"}));
     assert!(
-        said.contains("内包（embed）は 1 つの所から 1 本までです（status から 2 本）"),
+        said.contains("和の相手は entity と value だけです（Schemas:Status は enum。文字や数も受けるのは also）"),
         "{said}"
     );
     let said = each(json!({"line": "holds", "to": "Schemas:Customer"}));
@@ -879,6 +884,237 @@ fn a_branch_and_main_each_add_a_line_and_the_merge_takes_both() {
     assert_eq!(tos, ["Docs:Spec", "Docs:Overview"]);
 }
 
+/// Order's lines to Docs:Spec in a tree, as it writes them.
+fn to_spec(core: &Core, branch: &str) -> Vec<Value> {
+    ok(
+        core,
+        "card_read",
+        json!({"branch": branch, "target": "Schemas/Ordering:Order"}),
+    )["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| l["line"] == "link" && l["to"] == "Docs:Spec")
+        .cloned()
+        .collect()
+}
+
+/// The ids of Order's link lines on main, as the window reads them.
+fn main_link_ids(core: &Core) -> Vec<Value> {
+    schema(&detail(core, ""), "Order")["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| l["line"] == "link")
+        .map(|l| l["id"].clone())
+        .collect()
+}
+
+/// A line to Docs:Spec added to Order in a tree, with its words (none when `None`).
+fn add_to_spec(core: &Core, tree: &str, said: Option<&str>) {
+    let mut line = json!({"line": "link", "to": "Docs:Spec"});
+    if let Some(said) = said {
+        line["description"] = said.into();
+    }
+    let mut edit = with("Schemas/Ordering:Order", &[line]);
+    edit["branch"] = tree.into();
+    ok(core, "card_update", edit);
+}
+
+/// The same line added to Order on main and on the branch `work`, each with its own words
+/// (none when `None`).
+fn added_on_both(core: &Core, branch: Option<&str>, main: Option<&str>) {
+    ok(core, "branch_create", json!({"target": "work"}));
+    add_to_spec(core, "work", branch);
+    add_to_spec(core, "main", main);
+}
+
+#[test]
+fn a_line_both_sides_added_alike_is_one_line_after_the_merge() {
+    let core = Core::open(script_store()).unwrap();
+    added_on_both(&core, None, None);
+    let mains = main_link_ids(&core);
+    assert_eq!(mains.len(), 1, "{mains:?}");
+    let preview = ok(
+        &core,
+        "branch_read",
+        json!({"target": "work", "value": {"against": "main"}}),
+    );
+    assert!(
+        preview["conflicts"].as_array().is_none_or(|c| c.is_empty()),
+        "{preview}"
+    );
+    ok(
+        &core,
+        "branch_merge",
+        json!({"target": "work", "value": {"into": "main"}}),
+    );
+    assert_eq!(
+        to_spec(&core, "main").len(),
+        1,
+        "{:?}",
+        to_spec(&core, "main")
+    );
+    // main's line, not the branch's put in its place.
+    assert_eq!(main_link_ids(&core), mains);
+}
+
+#[test]
+fn a_merge_between_branches_keeps_the_line_main_holds() {
+    let core = Core::open(script_store()).unwrap();
+    for name in ["b", "c"] {
+        ok(&core, "branch_create", json!({"target": name}));
+    }
+    add_to_spec(&core, "c", None);
+    ok(
+        &core,
+        "card_update",
+        json!({"branch": "b", "target": "Schemas/Ordering:Order", "value": {"label": "b の注文"}}),
+    );
+    add_to_spec(&core, "main", None);
+    let mains = main_link_ids(&core);
+    ok(
+        &core,
+        "branch_merge",
+        json!({"target": "main", "value": {"into": "b"}}),
+    );
+    ok(
+        &core,
+        "branch_merge",
+        json!({"target": "b", "value": {"into": "c"}}),
+    );
+    assert_eq!(to_spec(&core, "c").len(), 1, "{:?}", to_spec(&core, "c"));
+    // c holds main's line: nothing of it taken out against main.
+    let diff = ok(&core, "branch_read", json!({"target": "c"})).to_string();
+    assert!(!diff.contains("線を消す"), "{diff}");
+    ok(
+        &core,
+        "branch_merge",
+        json!({"target": "c", "value": {"into": "main"}}),
+    );
+    assert_eq!(to_spec(&core, "main").len(), 1);
+    assert_eq!(main_link_ids(&core), mains);
+}
+
+#[test]
+fn undoing_the_removal_of_a_line_added_again_does_not_make_it_twice() {
+    let core = Core::open(script_store()).unwrap();
+    ok(&core, "branch_create", json!({"target": "work"}));
+    add_to_spec(&core, "work", None);
+    let edit = json!({"branch": "work", "target": "Schemas/Ordering:Order", "value": {"connections":
+        {"remove": [{"line": "link", "to": "Docs:Spec"}]}}});
+    ok(&core, "card_update", edit);
+    let removal = ok(
+        &core,
+        "branch_read",
+        json!({"target": "work", "value": {"as": "history", "limit": 1}}),
+    )["commits"][0]["seq"]
+        .clone();
+    add_to_spec(&core, "work", None);
+    let undo = json!({"target": "work", "value": {"undo": removal}});
+    // The line it took out is there again: nothing to put back.
+    let said = refused(&core, "branch_revert", undo.clone());
+    assert!(said.contains("今はもう前の形"), "{said}");
+    assert_eq!(
+        to_spec(&core, "work").len(),
+        1,
+        "{:?}",
+        to_spec(&core, "work")
+    );
+    // There again with other words: that line's conflict.
+    let edit = json!({"branch": "work", "target": "Schemas/Ordering:Order", "value": {"connections":
+        {"change": [{"line": "link", "to": "Docs:Spec", "set": {"description": "足し直した"}}]}}});
+    ok(&core, "card_update", edit);
+    let said = refused(&core, "branch_revert", undo);
+    let shown: Value = serde_json::from_str(&said[said.find('{').unwrap()..]).unwrap();
+    let units: Vec<&Value> = shown["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["unit"])
+        .collect();
+    assert_eq!(units, [&json!("connections.link")], "{said}");
+    assert_eq!(
+        to_spec(&core, "work").len(),
+        1,
+        "{:?}",
+        to_spec(&core, "work")
+    );
+}
+
+#[test]
+fn main_taken_in_keeps_mains_line_where_both_added_it() {
+    let core = Core::open(script_store()).unwrap();
+    added_on_both(&core, None, None);
+    ok(
+        &core,
+        "card_update",
+        json!({"branch": "work", "target": "Schemas:Customer", "value": {"label": "branch の客"}}),
+    );
+    ok(
+        &core,
+        "branch_merge",
+        json!({"target": "main", "value": {"into": "work"}}),
+    );
+    assert_eq!(
+        to_spec(&core, "work").len(),
+        1,
+        "{:?}",
+        to_spec(&core, "work")
+    );
+    // Order as main has it: the branch lets its copy go and sees main's.
+    let diff = ok(&core, "branch_read", json!({"target": "work"}));
+    let changed: Vec<&str> = diff["changed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["card"].as_str())
+        .collect();
+    assert_eq!(changed, ["Schemas:Customer"], "{diff}");
+    let done = ok(
+        &core,
+        "branch_merge",
+        json!({"target": "work", "value": {"into": "main"}}),
+    );
+    assert_eq!(done["changed"], json!(["Schemas:Customer"]), "{done}");
+    assert_eq!(to_spec(&core, "main").len(), 1);
+}
+
+#[test]
+fn the_same_line_with_another_description_is_a_conflict_of_that_line() {
+    let core = Core::open(script_store()).unwrap();
+    added_on_both(&core, Some("branch の説明"), Some("main の説明"));
+    let preview = ok(
+        &core,
+        "branch_read",
+        json!({"target": "work", "value": {"against": "main"}}),
+    );
+    let conflicts = preview["conflicts"].as_array().cloned().unwrap_or_default();
+    let named: Vec<(&str, &str)> = conflicts
+        .iter()
+        .map(|c| (c["path"].as_str().unwrap(), c["unit"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        named,
+        [("Schemas/Ordering:Order", "connections.link")],
+        "{preview}"
+    );
+    assert!(
+        conflicts[0]["source"].to_string().contains("branch の説明")
+            && conflicts[0]["into"].to_string().contains("main の説明"),
+        "{preview}"
+    );
+    ok(
+        &core,
+        "branch_merge",
+        json!({"target": "work", "value": {"into": "main",
+            "take": {"Schemas/Ordering:Order": {"connections.link": "source"}}}}),
+    );
+    let lines = to_spec(&core, "main");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["description"], "branch の説明", "{lines:?}");
+}
+
 // MARK: - A designating line lands inside the card it reaches
 
 /// A line that designates lands inside the card it reaches: its landing written in another
@@ -1017,7 +1253,7 @@ fn a_project_file_before_12_has_its_lines_moved() {
         .unwrap()
         .to_string();
     let mut file: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(file["version"], 35);
+    assert_eq!(file["version"], 37);
     // As 11 wrote it: the lines in the cards' fields, no kinds of the project's own.
     file["version"] = 11.into();
     file["project"].as_object_mut().unwrap().remove("kinds");
@@ -1487,8 +1723,8 @@ fn the_lines_a_place_may_draw_follow_the_kinds_from_to_and_max() {
     let core = Core::open(script_store()).unwrap();
     let order = "Schemas/Ordering:Order";
 
-    // A field to a card: an embedding (one at most), a pointer (it has one already) and a
-    // link (from a field too).
+    // A field to a card: an embedding (more make a union of shapes), a pointer (it has one
+    // already) and a link (from a field too).
     let (read, now, full) = drawable(
         &core,
         &format!("{order}.customer_id"),
@@ -1513,7 +1749,7 @@ fn the_lines_a_place_may_draw_follow_the_kinds_from_to_and_max() {
     assert_eq!(points["label"], "ID で指す");
     assert_eq!(points["base"], "designate");
     assert_eq!(points["count"], 1);
-    assert_eq!(read["lines"][0]["max"], 1);
+    assert!(read["lines"][0].get("max").is_none(), "{read}");
     // To a field: an embedding lands on a card only; where it lands, as connections writes it.
     let (read, now, full) = drawable(
         &core,
@@ -1528,7 +1764,8 @@ fn the_lines_a_place_may_draw_follow_the_kinds_from_to_and_max() {
         (&read["to"], &read["at"]),
         (&json!("Schemas:Customer"), &json!("id"))
     );
-    // A field that embeds already has as many embeddings as it may.
+    // A field that embeds an enum takes no other embedding: a union's members are entities and
+    // values.
     let (_, now, full) = drawable(
         &core,
         &format!("{order}.status"),

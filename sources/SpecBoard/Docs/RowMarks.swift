@@ -38,6 +38,14 @@ nonisolated enum RowMarks {
         var heading: String = ""
     }
 
+    /// What a page that marks its rows puts on a row's block (`CardCompare.page`): classes beside its own,
+    /// attributes, and what comes first inside it.
+    struct Decoration: Equatable {
+        var classes: String
+        var attributes: String
+        var lead: String
+    }
+
     struct Block: Equatable {
         var mark: Mark
         var markdown: String
@@ -96,8 +104,10 @@ nonisolated enum RowMarks {
     /// The page's body: the title, then each row a `section` holding what it reads as, a row inside an item
     /// inside the item's section. An item's section starts with its bracket — the outline in the margin —
     /// and its heading carries the tag that shows its heading and path while the pointer rests on the
-    /// bracket. Each row is made HTML on its own, so a row's Markdown cannot run on into the next.
-    static func html(_ marked: Marked, render: (String) -> String = Markdown.html) -> String {
+    /// bracket. Each row is made HTML on its own, so a row's Markdown cannot run on into the next. `decorate` is
+    /// given the block, not its mark alone: two blocks may share a row's path (one taken out, one made again).
+    static func html(_ marked: Marked, render: (String) -> String = Markdown.html,
+                     decorate: ((Block) -> Decoration?)? = nil) -> String {
         var out = marked.head.isEmpty ? "" : render(marked.head)
         var open: [Int] = []
         for block in marked.blocks {
@@ -107,14 +117,18 @@ nonisolated enum RowMarks {
                 open.removeLast()
             }
             let row = attribute(mark.row)
+            let added = decorate?(block)
+            let classes = added.map { " " + $0.classes } ?? ""
+            let attributes = added.map { " " + $0.attributes } ?? ""
+            let lead = added?.lead ?? ""
             switch mark.kind {
             case .item:
-                out += "<section class=\"sb-row sb-item\" data-row=\"\(row)\" data-depth=\"\(mark.depth)\">"
-                    + "<span class=\"sb-bracket\" aria-hidden=\"true\"></span>"
+                out += "<section class=\"sb-row sb-item\(classes)\" data-row=\"\(row)\" data-depth=\"\(mark.depth)\"\(attributes)>"
+                    + "<span class=\"sb-bracket\" aria-hidden=\"true\"></span>" + lead
                     + tagged(render(block.markdown), mark)
                 open.append(mark.depth)
             case .row:
-                out += "<section class=\"sb-row\" data-row=\"\(row)\">" + render(block.markdown) + "</section>"
+                out += "<section class=\"sb-row\(classes)\" data-row=\"\(row)\"\(attributes)>" + lead + render(block.markdown) + "</section>"
             case .tested, .untested:
                 // Not a structdoc's row: no bracket, no row menu.
                 let badge = "<span class=\"sb-tests\(mark.kind == .untested ? " sb-none" : "")\">"
@@ -123,7 +137,7 @@ nonisolated enum RowMarks {
                 let heading = said.range(of: "</h").map {
                     said.replacingCharacters(in: $0.lowerBound..<$0.lowerBound, with: badge)
                 } ?? badge + said
-                out += "<section class=\"sb-scenario\" data-row=\"\(row)\">" + heading + "</section>"
+                out += "<section class=\"sb-scenario\(classes)\" data-row=\"\(row)\"\(attributes)>" + lead + heading + "</section>"
             }
         }
         return out + String(repeating: "</section>", count: open.count)
@@ -157,7 +171,7 @@ nonisolated enum RowMarks {
     }
 
     /// A value put in an attribute between double quotes.
-    private static func attribute(_ text: String) -> String {
+    static func attribute(_ text: String) -> String {
         text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
             .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "'", with: "&#39;")

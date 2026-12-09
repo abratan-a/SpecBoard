@@ -1034,12 +1034,21 @@ final class SequenceView: NSView, NSViewToolTipOwner {
         }
         ctx.setLineDash(phase: 0, lengths: [])
 
+        // Only what the part asked to be drawn meets: a long flow scrolled draws a screenful, not all of it.
+        let heads = Set(layout.frameHeads.map(\.flow))
+        let framePicked = { (flow: String) -> Bool in
+            guard let selected = self.selected, selected.card == flow, selected.node == nil else { return false }
+            return heads.contains(flow)
+        }
+        let top = dirtyRect.minY - Self.reach, bottom = dirtyRect.maxY + Self.reach
         for item in layout.placed {
+            let span = Self.span(item)
+            guard span.maxY >= top, span.minY <= bottom else { continue }
             let on = picked(item.origin)
             switch item.shape {
             case .frame(let block, let rect, let tab, let sections, let head):
                 drawFrame(block, rect: rect, tab: tab, sections: sections, head: head,
-                          picked: block.kind == .flow ? block.flow.map(picksFrame) ?? false : on, theme: theme, in: ctx)
+                          picked: block.kind == .flow ? block.flow.map(framePicked) ?? false : on, theme: theme, in: ctx)
             case .step(let step, let bar, let label):
                 if let frame = item.frame {
                     drawCall(step, bar: bar, label: label, frame: frame, picked: on, theme: theme, in: ctx)
@@ -1059,6 +1068,31 @@ final class SequenceView: NSView, NSViewToolTipOwner {
             drawCard(diagram.participants[index], me: diagram.me == index, rect: column.rect, theme: theme, in: ctx)
         }
         for chip in layout.chips { drawChip(chip, theme: theme, in: ctx) }
+    }
+
+    /// How far past what it is found to cover a placed item may still draw: a call's arrow, a frame's shadow.
+    private static let reach: CGFloat = 16
+
+    /// From the top to the bottom of what `item` draws, in the diagram's coordinates.
+    private static func span(_ item: SequenceLayout.Placed) -> (minY: CGFloat, maxY: CGFloat) {
+        var low = CGFloat.infinity, high = -CGFloat.infinity
+        func take(_ rect: CGRect) {
+            guard rect != .zero, !rect.isNull else { return }
+            low = min(low, rect.minY)
+            high = max(high, rect.maxY)
+        }
+        take(item.hit)
+        switch item.shape {
+        case .frame(_, let rect, let tab, _, _): take(rect); take(tab)
+        case .step(_, let bar, let label): take(bar); take(label)
+        case .message(_, let y, let label): low = min(low, y); high = max(high, y); take(label)
+        case .note(_, let rect): take(rect)
+        }
+        if let call = item.call { low = min(low, call); high = max(high, call) }
+        if let frame = item.frame { take(frame.rect); take(frame.tab) }
+        // Nothing found to cover: drawn wherever the part is.
+        guard low <= high else { return (-.infinity, .infinity) }
+        return (low, high)
     }
 
     /// The heads as they stay at the top (`SequenceHeads`), in the diagram's own coordinates: the brackets with
@@ -1125,10 +1159,19 @@ final class SequenceView: NSView, NSViewToolTipOwner {
                   options: [.usesLineFragmentOrigin])
     }
 
+    /// The symbols drawn, by name, size and tint: made once rather than at each drawing.
+    private static var symbols: [String: NSImage] = [:]
+
     private func symbol(_ name: String, in rect: CGRect, tint: NSColor, size: CGFloat) {
-        let config = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
-        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
+        let key = "\(name)\u{1}\(size)\u{1}\(tint.description)"
+        let made = Self.symbols[key] ?? {
+            let config = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
+            let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+            if let image, Self.symbols.count < 256 { Self.symbols[key] = image }
+            return image
+        }()
+        guard let image = made else { return }
         let fit = image.size
         let target = CGRect(x: rect.midX - fit.width / 2, y: rect.midY - fit.height / 2, width: fit.width, height: fit.height)
         image.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
@@ -1583,7 +1626,7 @@ final class SequenceHeads: NSView, NSViewToolTipOwner {
     func place() {
         guard let canvas, let scroll = superview as? NSScrollView, let (seen, _) = seen,
               !canvas.layout.columns.isEmpty, seen.minY > canvas.layout.headBand.minY + 0.5 else {
-            if !isHidden { isHidden = true; removeAllToolTips() }
+            if !isHidden { isHidden = true; removeAllToolTips(); tipped = [] }
             return
         }
         let band = canvas.layout.headBand
@@ -1592,11 +1635,18 @@ final class SequenceHeads: NSView, NSViewToolTipOwner {
         if frame != rect { frame = rect }
         isHidden = false
         needsDisplay = true
+        // The tips stand where the chips are now; put again only when one of them moved, not at each step of a scroll
+        // that leaves them where they were.
+        let tips = canvas.layout.chips.filter { SequenceLayout.isHeads($0.chip) }
+            .compactMap { local($0.rect)?.intersection(bounds) }.filter { !$0.isEmpty }
+        guard tips != tipped else { return }
+        tipped = tips
         removeAllToolTips()
-        for chip in canvas.layout.chips where SequenceLayout.isHeads(chip.chip) {
-            if let at = local(chip.rect)?.intersection(bounds), !at.isEmpty { addToolTip(at, owner: self, userData: nil) }
-        }
+        for at in tips { addToolTip(at, owner: self, userData: nil) }
     }
+
+    /// Where the tips were put last (`place`).
+    private var tipped: [CGRect] = []
 
     /// A point here, in the diagram's coordinates.
     func diagramPoint(_ point: CGPoint) -> CGPoint? {

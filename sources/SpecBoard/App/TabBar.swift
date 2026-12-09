@@ -11,7 +11,8 @@ import SwiftUI
 /// Where the tabs do not fit, they shrink from what they say to a least width — a card's badge goes
 /// first, then the name is cut at its end — the map tab and the one in front keeping theirs; what does
 /// not fit even so is listed under 「» N」 at the right end, with 「ほかのタブを閉じる」. A tab closed by its ×
-/// leaves the tabs after it as wide as it was, the next × under the pointer, until the pointer leaves there.
+/// leaves the tabs after it as wide as it was, the next × under the pointer, until the pointer leaves there — all
+/// but the one in front, which keeps its own.
 struct TabBar: View {
     var model: AppModel
 
@@ -26,7 +27,8 @@ struct TabBar: View {
         let front = model.activeTab.map { $0 + 1 } ?? 0
         let natural = items.map(\.natural)
         let holding = held.flatMap { $0.tabs == model.tabs && $0.layout.at < items.count ? $0.layout : nil }
-        let laid = holding?.lay(count: items.count, room: width, more: TabBarLayout.more)
+        let laid = holding?.lay(count: items.count, room: width, more: TabBarLayout.more,
+                                front: front, frontWidth: natural.indices.contains(front) ? natural[front] : 0)
             ?? TabBarLayout.lay(natural: natural, front: front, room: width,
                                 least: TabBarLayout.least, more: TabBarLayout.more)
         HStack(spacing: 0) {
@@ -61,8 +63,7 @@ struct TabBar: View {
                             .frame(width: TabItem.symbolWidth)
                             .padding(.trailing, TabItem.symbolGap)
                     }
-                    // Shrunk below what it says, a tab lets its badge go first.
-                    if let badge = item.badge, width >= item.natural - 0.5 {
+                    if let badge = item.badge, item.showsBadge(at: width) {
                         KindBadge(kind: item.kind ?? .custom, text: badge)
                             .padding(.trailing, TabItem.badgeGap)
                     }
@@ -224,6 +225,10 @@ struct TabItem: Identifiable {
         .app(12, weight: front ? .semibold : .regular, design: mono ? .monospaced : .default)
     }
 
+    /// Whether a tab drawn `width` wide says its badge: shrunk below what it says, it lets the badge go first.
+    @MainActor
+    func showsBadge(at width: CGFloat) -> Bool { badge != nil && width >= natural - 0.5 }
+
     /// As wide as it is with all of it said (the name the wider way it is drawn, `nameWidth`).
     @MainActor
     var natural: CGFloat {
@@ -336,15 +341,18 @@ enum TabBarLayout {
 
         /// The `count` tabs left, held: those before it as they were drawn (one under 「» N」 stays there), the
         /// rest as wide as the one closed, from the left while they fit — never shrunk again, which would move
-        /// the next × — the others under 「» N」.
-        func lay(count: Int, room: CGFloat, more: CGFloat) -> Laid {
-            let held = (0..<count).map { $0 < at ? before[$0] : width }
+        /// the next × — the others under 「» N」. The one in front (`front`) keeps `frontWidth` and stays out of
+        /// 「» N」, as where the tabs do not fit: as wide as the one closed, it would let its badge go.
+        func lay(count: Int, room: CGFloat, more: CGFloat, front: Int, frontWidth: CGFloat) -> Laid {
+            var held = (0..<count).map { $0 < at ? before[$0] : width }
+            let keeps = front >= at && front < count
+            if keeps { held[front] = frontWidth }
             guard held.reduce(0, +) > room else {
                 return Laid(widths: held, hidden: held.indices.filter { held[$0] == 0 })
             }
             var widths = held
-            var used: CGFloat = 0
-            for i in held.indices where held[i] > 0 {
+            var used: CGFloat = keeps ? frontWidth : 0
+            for i in held.indices where held[i] > 0 && !(keeps && i == front) {
                 if used + held[i] + more > room && i >= at { widths[i] = 0 } else { used += held[i] }
             }
             return Laid(widths: widths, hidden: widths.indices.filter { widths[$0] == 0 })

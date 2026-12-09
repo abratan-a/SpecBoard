@@ -78,6 +78,56 @@ license = "MIT OR Apache-2.0"
 # Keeps the order of keys: a document's keys (the parameters of a rule, say) come back as written
 serde_json = { version = "1", features = ["preserve_order"] }
 
+# One unit and thin LTO: the core optimized across its crates. A panic still unwinds: the agent answers a
+# request that panicked with an error and goes on (`catch_unwind`), and the app is told one as an error.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# The grammars' parse tables (C), built for size.
+[profile.release.package.tree-sitter-rust]
+opt-level = "s"
+[profile.release.package.tree-sitter-swift]
+opt-level = "s"
+[profile.release.package.tree-sitter-typescript]
+opt-level = "s"
+[profile.release.package.tree-sitter-javascript]
+opt-level = "s"
+[profile.release.package.tree-sitter-python]
+opt-level = "s"
+[profile.release.package.tree-sitter-go]
+opt-level = "s"
+[profile.release.package.tree-sitter-c]
+opt-level = "s"
+[profile.release.package.tree-sitter-cpp]
+opt-level = "s"
+[profile.release.package.tree-sitter-java]
+opt-level = "s"
+[profile.release.package.tree-sitter-c-sharp]
+opt-level = "s"
+[profile.release.package.tree-sitter-ruby]
+opt-level = "s"
+[profile.release.package.tree-sitter-php]
+opt-level = "s"
+[profile.release.package.tree-sitter-kotlin-ng]
+opt-level = "s"
+[profile.release.package.tree-sitter-sequel]
+opt-level = "s"
+[profile.release.package.tree-sitter-bash]
+opt-level = "s"
+[profile.release.package.tree-sitter-json]
+opt-level = "s"
+[profile.release.package.tree-sitter-yaml]
+opt-level = "s"
+[profile.release.package.tree-sitter-toml-ng]
+opt-level = "s"
+[profile.release.package.tree-sitter-html]
+opt-level = "s"
+[profile.release.package.tree-sitter-css]
+opt-level = "s"
+[profile.release.package.tree-sitter-md]
+opt-level = "s"
+
 # The Linux agent's allocator is C: built unoptimized with the tests, every allocation of the agent's tests is
 # slow enough to bring the ones that time thousands of writes near their limit.
 [profile.dev.package.libmimalloc-sys]

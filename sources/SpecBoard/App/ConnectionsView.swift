@@ -84,11 +84,7 @@ struct ConnectionsView: View {
             }
             .labelsHidden().pickerStyle(.segmented).fixedSize()
             .help(L10n[.Lines.barHelpDepth])
-            Button { controller.fit() } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-            }
-            .buttonStyle(.borderless)
-            .help(L10n[.Diagram.helpFit])
+            FitButton(diagram: controller)
             Button(L10n[.Common.actionOpen]) { model.open(.card(card.id)) }
                 .help(L10n[.Lines.barHelpOpenEditor])
         }

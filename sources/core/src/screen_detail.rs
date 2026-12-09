@@ -1,6 +1,6 @@
 //! A project read whole as the screen reads it (`project_detail`, `specboard://SpecBoard/Docs/Design:CoreApi`「読む」): what
 //! `detail::read` composes, without the keys the core's own typed reading takes the lines and
-//! the containers in (a field's `refSchemaId` and `pointsAt`, a card's `payloads`, `holds`,
+//! the containers in (a field's `refSchemaId`, `members` and `pointsAt`, a card's `payloads`, `holds`,
 //! `notes` and `nodes`, a task's `form.fields.links`, a goal's `form.fields.items`), and with
 //! every line of every card in `relations`. The screen draws from these, the cards' `connections` and the
 //! kinds of line (`kinds`), and makes no line of its own.
@@ -10,6 +10,7 @@ use crate::export::paths::{WrittenPath, landing};
 use crate::model::{Card, Connection, Field};
 use crate::store::Reader;
 use crate::tools::facts::{self, LinkKind, TOP_ROW};
+use rusqlite::OptionalExtension;
 use serde_json::{Map, Value, json};
 
 /// The project `project_id` as `branch` sees it, as the screen reads it.
@@ -42,7 +43,7 @@ fn file_places(store: &Reader, project_id: &str, branch: Option<&str>) -> Result
     };
     let mut stmt = store
         .conn
-        .prepare(
+        .prepare_cached(
             "SELECT item, x, y, pinned, w, h FROM places WHERE project_id = ? AND branch_id = ? \
              AND view = '' AND item_kind = 'card' AND item LIKE 'file:%' ORDER BY item",
         )
@@ -91,54 +92,12 @@ pub fn gone(
     cards: &std::collections::BTreeSet<String>,
     sections: &std::collections::BTreeSet<String>,
 ) -> Result<Value, String> {
-    let mut back: Vec<crate::store::OverRow> = Vec::new();
-    for (table, head) in [("card_docs", "section_id"), ("section_docs", "parent_id")] {
-        let mut stmt = store
-            .conn
-            .prepare(&format!(
-                "SELECT id, base FROM {table} WHERE project_id = ? AND branch_id = ? AND removed = 1 AND base IS NOT NULL ORDER BY rowid"
-            ))
-            .map_err(crate::store::sql)?;
-        let rows = stmt
-            .query_map([project_id, branch], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })
-            .map_err(crate::store::sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(crate::store::sql)?;
-        for (id, base) in rows {
-            let Some(doc) = crate::store::parse(Some(&base)) else {
-                continue;
-            };
-            let at = if table == "card_docs" {
-                crate::write::holder(&doc).to_string()
-            } else {
-                doc.get("parent_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            };
-            let mut row = Map::new();
-            row.insert(head.into(), at.into());
-            row.insert("name".into(), doc.get("name").cloned().unwrap_or_default());
-            row.insert("removed".into(), 0.into());
-            row.insert("doc".into(), base.into());
-            back.push((table.to_string(), id, Some(row)));
-        }
-    }
+    let mut back = removed_back(store, project_id, branch, "card_docs")?;
+    back.extend(removed_back(store, project_id, branch, "section_docs")?);
     if back.is_empty() {
         return Ok(none_gone());
     }
-    let project = store
-        .project(project_id)?
-        .ok_or_else(|| text!("detail.error.projectMissing", project_id))?;
-    let over = crate::store::Over {
-        tree: branch,
-        rows: &back,
-    };
-    let made = store.compose_over(project_id, Some(branch), Some(&over))?;
-    let whole = crate::detail::of_made(&project, &made);
-    let whole = dress(store, project_id, Some(branch), whole, false)?;
+    let whole = put_back(store, project_id, branch, &back)?;
     let mut out = none_gone();
     for key in GONE {
         let wanted = if key == "sections" { sections } else { cards };
@@ -153,6 +112,111 @@ pub fn gone(
         );
     }
     Ok(out)
+}
+
+/// One card the branch changed as it copied it from main (`card_compare`'s `base`), as the screen
+/// reads a card (`read`'s `schemas`, or `inner` for one inside a container): read from the branch with
+/// the copy put back in its place — and the sections it removed, so that the copy has its section to
+/// be in. None when the branch holds no copy of it from main.
+pub fn based(
+    store: &Reader,
+    project_id: &str,
+    branch: &str,
+    card: &str,
+) -> Result<Option<Value>, String> {
+    let base: Option<String> = store
+        .conn
+        .query_row(
+            "SELECT base FROM card_docs WHERE project_id = ? AND branch_id = ? AND id = ? AND base IS NOT NULL",
+            [project_id, branch, card],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(crate::store::sql)?;
+    let Some(row) = base.and_then(|b| back_row("card_docs", b)) else {
+        return Ok(None);
+    };
+    let mut back = removed_back(store, project_id, branch, "section_docs")?;
+    back.push(("card_docs".into(), card.to_string(), Some(row)));
+    let whole = put_back(store, project_id, branch, &back)?;
+    Ok(["schemas", "inner"].iter().find_map(|key| {
+        whole[*key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|c| c["id"] == card)
+            .cloned()
+    }))
+}
+
+/// What a branch removed of `table` (`card_docs`, `section_docs`), as main held it, put back as
+/// the tree's own rows.
+fn removed_back(
+    store: &Reader,
+    project_id: &str,
+    branch: &str,
+    table: &str,
+) -> Result<Vec<crate::store::OverRow>, String> {
+    let mut stmt = store
+        .conn
+        .prepare(&format!(
+            "SELECT id, base FROM {table} WHERE project_id = ? AND branch_id = ? AND removed = 1 AND base IS NOT NULL ORDER BY rowid"
+        ))
+        .map_err(crate::store::sql)?;
+    let rows = stmt
+        .query_map([project_id, branch], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(crate::store::sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::store::sql)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, base)| {
+            back_row(table, base).map(|row| (table.to_string(), id, Some(row)))
+        })
+        .collect())
+}
+
+/// A copy of main's document as the tree's own row of `table`: where it sits, its name, itself.
+fn back_row(table: &str, base: String) -> Option<Map<String, Value>> {
+    let doc = crate::store::parse(Some(&base))?;
+    let (head, at) = if table == "card_docs" {
+        ("section_id", crate::write::holder(&doc).to_string())
+    } else {
+        (
+            "parent_id",
+            doc.get("parent_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        )
+    };
+    let mut row = Map::new();
+    row.insert(head.into(), at.into());
+    row.insert("name".into(), doc.get("name").cloned().unwrap_or_default());
+    row.insert("removed".into(), 0.into());
+    row.insert("doc".into(), base.into());
+    Some(row)
+}
+
+/// The branch read whole as the screen reads it, with `back` put over its own rows; no lines.
+fn put_back(
+    store: &Reader,
+    project_id: &str,
+    branch: &str,
+    back: &[crate::store::OverRow],
+) -> Result<Value, String> {
+    let project = store
+        .project(project_id)?
+        .ok_or_else(|| text!("detail.error.projectMissing", project_id))?;
+    let over = crate::store::Over {
+        tree: branch,
+        rows: back,
+    };
+    let made = store.compose_over(project_id, Some(branch), Some(&over))?;
+    let whole = crate::detail::of_made(&project, &made);
+    dress(store, project_id, Some(branch), whole, false)
 }
 
 /// The parts of a tree read whole that say what a branch removed (`gone`).
@@ -328,6 +392,22 @@ fn dress(
             c.insert("listFace".into(), list.clone());
         }
     }
+    // Each data card's union values, by the member the core reads each by (`instances::reads`).
+    let reads: std::collections::HashMap<String, Map<String, Value>> = project
+        .detail
+        .schemas
+        .iter()
+        .filter(|c| c.kind == crate::kinds::INSTANCE)
+        .map(|c| (c.id.clone(), crate::tools::instances::reads(&project, c)))
+        .filter(|(_, r)| !r.is_empty())
+        .collect();
+    for card in whole["schemas"].as_array_mut().into_iter().flatten() {
+        if let Some(read) = card["id"].as_str().and_then(|id| reads.get(id))
+            && let Some(c) = card.as_object_mut()
+        {
+            c.insert("unionReads".into(), Value::Object(read.clone()));
+        }
+    }
     for card in whole["schemas"].as_array_mut().into_iter().flatten() {
         if let Some(markdown) = card["id"].as_str().and_then(|id| tables.get(id))
             && let Some(c) = card.as_object_mut()
@@ -428,6 +508,7 @@ pub(crate) fn strip_card(c: &mut Map<String, Value>) {
         for field in list.as_array_mut().into_iter().flatten() {
             if let Some(f) = field.as_object_mut() {
                 f.shift_remove("refSchemaId");
+                f.shift_remove("members");
                 f.shift_remove("pointsAt");
                 if let Some(children) = f.get_mut("children") {
                     fields(children);

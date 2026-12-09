@@ -1,0 +1,15 @@
+{
+  "unions.either": "{list} or {last}",
+  "unions.line.kinds": "The embedding lines from one field are of one kind (from {from}: {first} and {second})",
+  "unions.line.member": "A union's members are entities and values only ({card} is {kind}; a field that takes text or numbers too says so with also)",
+  "unions.one": "{value}",
+  "unions.problem.noField": "The discriminator {d} names no field",
+  "unions.problem.variant": "The variants value {value} is not a value of the discriminator {d} ({values})",
+  "unions.problem.when": "The when value {value} of the embedding line (→ {to}) is not a value of the discriminator {d} ({values})",
+  "unions.when.all": "Write when on every embedding line of a field, or on none ({from})",
+  "unions.when.field": "when's field is the card's discriminator ({d}; {written} is written)",
+  "unions.when.nested": "when is written only on the embedding lines of a top-level field ({from}; the discriminator is a top-level field)",
+  "unions.when.noDiscriminator": "when's field is the card's discriminator ({card} has no discriminator)",
+  "unions.when.twice": "when's equals {equals} is there already (one member for one value)",
+  "unions.when.variants": "A field whose embedding lines say when has no variants (the branches it is in are said by the when values)"
+}

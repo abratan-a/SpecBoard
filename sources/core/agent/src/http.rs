@@ -57,6 +57,8 @@ pub struct Request {
 /// store's has come on it, and its place among the connections held (`Slots`), when it has one.
 pub struct Incoming {
     pub buffer: Vec<u8>,
+    /// What each read of the connection takes in: made once for the connection.
+    chunk: Vec<u8>,
     pub known: bool,
     pub slot: Option<Slot>,
 }
@@ -65,6 +67,7 @@ impl Incoming {
     pub fn new() -> Incoming {
         Incoming {
             buffer: Vec::new(),
+            chunk: Vec::new(),
             known: false,
             slot: None,
         }
@@ -98,10 +101,16 @@ pub fn read_request(
     let waited = Instant::now();
     let mut begun = (!incoming.buffer.is_empty()).then_some(waited);
     let mut head_read = false;
-    let mut chunk = vec![0u8; 1 << 16];
+    if incoming.chunk.len() < 1 << 16 {
+        incoming.chunk.resize(1 << 16, 0);
+    }
+    // The head once read: where the body begins, how long it is, and the request it starts.
+    let mut parsed: Option<(usize, usize, Request)> = None;
     loop {
         let buffer = &mut incoming.buffer;
-        if let Some(end) = find(buffer, b"\r\n\r\n") {
+        if parsed.is_none()
+            && let Some(end) = find(buffer, b"\r\n\r\n")
+        {
             if end > MAX_HEADER_BYTES {
                 return Err((431, "request header too large".into()));
             }
@@ -171,19 +180,30 @@ pub fn read_request(
                     Err(_) => return Err((400, "bad content-length".into())),
                 },
             };
-            let start = end + 4;
-            if buffer.len() >= start + length {
-                let body = String::from_utf8_lossy(&buffer[start..start + length]).into_owned();
-                buffer.drain(..start + length);
-                return Ok(Some(Request {
+            parsed = Some((
+                end + 4,
+                length,
+                Request {
                     method: request_line[0].to_string(),
                     path: request_line[1].to_string(),
                     headers,
-                    body,
-                }));
-            }
-        } else if buffer.len() > MAX_HEADER_BYTES {
+                    body: String::new(),
+                },
+            ));
+        } else if parsed.is_none() && buffer.len() > MAX_HEADER_BYTES {
             return Err((431, "request header too large".into()));
+        }
+        if let Some((start, length, _)) = &parsed
+            && buffer.len() >= start + length
+        {
+            let (start, length, mut request) = parsed.take().expect("the head was read");
+            request.body = String::from_utf8_lossy(&buffer[start..start + length]).into_owned();
+            buffer.drain(..start + length);
+            // A large body read is not held while the connection waits for its next request.
+            if buffer.capacity() > 1 << 20 {
+                buffer.shrink_to(1 << 16);
+            }
+            return Ok(Some(request));
         }
         let due = match (head_read, begun) {
             (true, Some(begun)) => begun + limits.request,
@@ -204,7 +224,7 @@ pub fn read_request(
             slot.set(State::Waiting);
         }
         let _ = connection.set_read_timeout(Some(left));
-        let read = connection.read(&mut chunk);
+        let read = connection.read(&mut incoming.chunk);
         if let Some(slot) = incoming.slot.as_ref().filter(|_| waiting) {
             slot.set(State::Busy);
         }
@@ -217,7 +237,7 @@ pub fn read_request(
                 {
                     slot.set(State::Heard);
                 }
-                incoming.buffer.extend_from_slice(&chunk[..read]);
+                incoming.buffer.extend_from_slice(&incoming.chunk[..read]);
                 begun.get_or_insert_with(Instant::now);
             }
         }
@@ -413,10 +433,13 @@ pub fn text_headers() -> Map<String, Value> {
     headers
 }
 
-pub fn response(status: u16, headers: &Map<String, Value>, body: &[u8]) -> Vec<u8> {
+/// An answer; `kept` says whether the connection is held for the next request. One closed after it
+/// says so: a client that reuses a connection said to be kept sends its next request on a closed socket.
+pub fn response(status: u16, headers: &Map<String, Value>, body: &[u8], kept: bool) -> Vec<u8> {
     let mut headers = headers.clone();
     headers.insert("content-length".into(), body.len().to_string().into());
-    headers.insert("connection".into(), "keep-alive".into());
+    let connection = if kept { "keep-alive" } else { "close" };
+    headers.insert("connection".into(), connection.into());
     let mut out = status_and_headers(status, &headers);
     out.extend_from_slice(body);
     out

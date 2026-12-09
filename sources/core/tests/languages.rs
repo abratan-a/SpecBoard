@@ -687,7 +687,7 @@ fn an_english_project_writes_its_own_words_in_english_and_its_cards_as_written()
     );
     assert!(!english_diagram.contains("（store）"), "{english_diagram}");
     // What the project wrote stays as written.
-    for written in ["Charts/Shop:Checkout", "start"] {
+    for written in ["Schemas/Ordering:Order.total", "start"] {
         assert!(english_page.contains(written), "{written}: {english_page}");
     }
     // The files written out: the code's comments and the documents' headings in English.

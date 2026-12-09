@@ -728,7 +728,7 @@ fn a_file_of_before_reads_its_formatdocs_as_structdoc() {
         .unwrap()
         .to_string();
     let mut file: Value = serde_json::from_str(&written).unwrap();
-    assert_eq!(file["version"], 35, "今のファイルのバージョン");
+    assert_eq!(file["version"], 37, "今のファイルのバージョン");
     assert!(
         file.to_string().contains(NOW),
         "今のファイルは structdoc を書く"

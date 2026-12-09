@@ -433,9 +433,10 @@ pub(crate) fn card_rows(card: &Card, project: &crate::export::Project, layout: &
 }
 
 /// How many grid rows a card takes when its own size is `own`: its height when one is written —
-/// but a card whose rows scroll inside it never fewer than `LEAST_ROWS`, as the screen draws it, so
-/// where it is placed is where it is drawn; otherwise as its contents say, a face's Markdown
-/// estimated at its own width.
+/// but a card whose rows scroll inside it never fewer than `LEAST_ROWS`, and one drawing its
+/// Markdown under its fields never fewer than those fields whole and the strip saying the page
+/// goes on (`rows_under_fields`), as the screen draws it, so where it is placed is where it is
+/// drawn; otherwise as its contents say, a face's Markdown estimated at its own width.
 pub(crate) fn rows_sized(
     card: &Card,
     project: &crate::export::Project,
@@ -452,6 +453,8 @@ pub(crate) fn rows_sized(
     if let Some((_, Some(h))) = own {
         return if scrolls(card, project, layout) {
             h.max(LEAST_ROWS)
+        } else if let Some(face) = fields_above_markdown(card, project) {
+            h.max(rows_under_fields(face.top.len()))
         } else {
             h
         };
@@ -499,10 +502,9 @@ fn folds_a_type(card: &Card, project: &crate::export::Project) -> bool {
             .is_some_and(|t| t.kind == "value" || t.kind == "enum")
     };
     fn any_ref(fields: &[Field], is_type: &dyn Fn(&str) -> bool) -> bool {
-        fields.iter().any(|f| {
-            (f.is_ref() && f.ref_schema_id.as_deref().is_some_and(is_type))
-                || any_ref(&f.children, is_type)
-        })
+        fields
+            .iter()
+            .any(|f| (f.is_ref() && f.shapes().any(is_type)) || any_ref(&f.children, is_type))
     }
     if any_ref(&card.fields, &is_type) {
         return true;
@@ -523,10 +525,35 @@ fn folds_a_type(card: &Card, project: &crate::export::Project) -> bool {
 /// of those rows and the lines to them land — the other two.
 pub(crate) const LEAST_ROWS: i64 = 4;
 
+/// The face of a card drawing its Markdown under its fields (not a page, not a frame, and with
+/// fields): its fields are drawn whole above the page, with no window or half rows, so a height of
+/// its own never cuts them (`CardForm.drawnHeight` on screen).
+fn fields_above_markdown<'a>(card: &Card, project: &'a crate::export::Project) -> Option<&'a Face> {
+    if card.kind == crate::kinds::FRAME {
+        return None;
+    }
+    project
+        .defs
+        .cards()
+        .get(&card.kind)
+        .and_then(|k| k.face.as_ref())
+        .filter(|face| face.page.is_none() && face.markdown.is_some() && !face.top.is_empty())
+}
+
+/// The fewest grid rows a card drawing its Markdown under `fields` rows of fields takes: the
+/// fields whole, with no window, and a row under them for the strip saying the page goes on,
+/// which is drawn below the fields however little of the page there is (`CardForm.drawnHeight`
+/// and `CardRenderer.moreStripTop` on screen).
+fn rows_under_fields(fields: usize) -> i64 {
+    rows_for_height(CARD_BORDER * 2.0 + HEADER_HEIGHT + LIST_PADDING + fields as f64 * ROW_HEIGHT)
+        + 1
+}
+
 /// Whether a card with a height of its own scrolls its rows inside it between the half rows that
 /// say what is out of sight (`CardForm.drawnHeight` on screen) — a note too, whose rows are the
-/// lines of its text; not one drawn at the height written whatever it holds: a frame, a document,
-/// a page (`svg`, `html`) and a face with Markdown under its fields.
+/// lines of its text; not one drawn at the height written whatever it holds: a frame, a document
+/// and a page (`svg`, `html`). A face with Markdown under its fields does not scroll either, but
+/// is never shorter than those fields and the strip under them (`rows_under_fields`).
 fn scrolls(card: &Card, project: &crate::export::Project, layout: &Layout) -> bool {
     if card.kind == crate::kinds::FRAME {
         return false;
@@ -763,19 +790,22 @@ const INSTANCE_DEPTH: usize = 6;
 
 /// The fields an element of a data card's field has, and the shape it embeds
 /// (`InstanceRows.element`): an object's own, or what a `ref` embeds when that is an entity or a
-/// value.
+/// value — a union's, the member `given` is read by (its holder's discriminator, its tag, the
+/// first it fits), none when none is.
 fn element<'a>(
     project: &crate::export::Project<'a>,
     field: &'a Field,
+    given: Option<&Value>,
+    holder: Option<&Map<String, Value>>,
 ) -> (&'a [Field], Option<&'a str>) {
     if field.is_object() {
         return (&field.children, None);
     }
-    match field
-        .ref_schema_id
-        .as_deref()
-        .and_then(|id| project.card(id))
-        .filter(|t| field.is_ref() && (t.kind == "entity" || t.kind == "value"))
+    if !field.is_ref() {
+        return (&[], None);
+    }
+    match super::instances::member_for(project, field, given.unwrap_or(&Value::Null), holder)
+        .filter(|t| t.kind == "entity" || t.kind == "value")
     {
         Some(target) => (&target.fields, Some(target.id.as_str())),
         None => (&[], None),
@@ -805,14 +835,13 @@ fn instance_rows(card: &Card, project: &crate::export::Project) -> usize {
         let mut n = 0;
         for field in fields {
             let value = values.and_then(|v| v.get(&field.name));
-            if !field.variants.is_empty() && value.is_none() {
+            // A branch's field where it is written; one its lines' `when` limits, in their branches.
+            if value.is_none()
+                && (!field.variants.is_empty() || !super::instances::in_branch(field, values))
+            {
                 continue;
             }
             n += 1;
-            let (inner, embedded) = element(project, field);
-            let unseen = embedded.is_none_or(|e| !seen.contains(e));
-            let mut seen = seen.clone();
-            seen.extend(embedded.map(str::to_string));
             if field.is_array {
                 let items = value
                     .and_then(Value::as_array)
@@ -820,18 +849,28 @@ fn instance_rows(card: &Card, project: &crate::export::Project) -> usize {
                 if items.is_empty() || depth + 1 >= INSTANCE_DEPTH {
                     continue;
                 }
+                // Each element's shape: one for all, a union's the member each is read by.
+                let one = (!field.is_union()).then(|| element(project, field, None, None));
                 for item in items {
                     n += 1;
+                    let (inner, embedded) =
+                        one.unwrap_or_else(|| element(project, field, Some(item), values));
                     if !inner.is_empty()
                         && depth + 2 < INSTANCE_DEPTH
-                        && unseen
+                        && embedded.is_none_or(|e| !seen.contains(e))
                         && let Some(object) = item.as_object()
                     {
+                        let mut seen = seen.clone();
+                        seen.extend(embedded.map(str::to_string));
                         n += count(project, inner, Some(object), depth + 2, &seen);
                     }
                 }
                 continue;
             }
+            let (inner, embedded) = element(project, field, value, values);
+            let unseen = embedded.is_none_or(|e| !seen.contains(e));
+            let mut seen = seen.clone();
+            seen.extend(embedded.map(str::to_string));
             if !inner.is_empty()
                 && depth + 1 < INSTANCE_DEPTH
                 && unseen

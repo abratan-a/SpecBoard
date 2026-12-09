@@ -34,6 +34,19 @@ enum FlowCardMap {
         return out
     }
 
+    /// What the open branch did to the flow's nodes, as the map names their cards: their letters and frames, as a
+    /// section map's cards have them. A node removed is not drawn, so it is not said.
+    static func marks(_ flow: SchemaNode, in project: ProjectDetail, _ marks: BranchMarks) -> BranchMarks {
+        var out = BranchMarks()
+        for node in project.inner where node.container == flow.id {
+            let card = id(node.name)
+            if marks.changed.contains(node.id) { out.changed.insert(card) }
+            if marks.made.contains(node.id) { out.made.insert(card) }
+            if marks.mainChanged.contains(node.id) { out.mainChanged.insert(card) }
+        }
+        return out
+    }
+
     /// The flow's lines between its nodes (the core's `relations` of its node cards), as
     /// the map draws them: from the node's card, at the row of that way out, to the card of
     /// the node it goes to.

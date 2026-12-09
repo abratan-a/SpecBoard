@@ -87,12 +87,11 @@ fn chain(
     if enter_final_ref
         && let Place::Field(field) = w.place
         && field.is_ref()
-        && let Some(target) = field
-            .ref_schema_id
-            .as_deref()
-            .and_then(|id| project.card(id))
     {
-        out.push(at(&target.id, ""));
+        // Every shape of a union.
+        for target in field.shapes().filter_map(|id| project.card(id)) {
+            out.push(at(&target.id, ""));
+        }
     }
     Some(out)
 }
@@ -139,14 +138,18 @@ fn covered(project: &Project, start: &Location, trail: &str) -> HashMap<Location
                 if !field.children.is_empty() {
                     self.walk(&field.children, card, &path, trail);
                 }
-                if field.is_ref()
-                    && let Some(id) = &field.ref_schema_id
-                    && let Some(target) = self.project.card(id)
-                    && self.entered.insert(id.clone())
-                {
-                    let into = format!("{trail} → {}", self.project.full(target));
-                    self.out.entry(at(id, "")).or_insert_with(|| into.clone());
-                    self.walk(&target.fields, id, "", &into);
+                if !field.is_ref() {
+                    continue;
+                }
+                // Into every shape of a union.
+                for id in field.shapes() {
+                    if let Some(target) = self.project.card(id)
+                        && self.entered.insert(id.to_string())
+                    {
+                        let into = format!("{trail} → {}", self.project.full(target));
+                        self.out.entry(at(id, "")).or_insert_with(|| into.clone());
+                        self.walk(&target.fields, id, "", &into);
+                    }
                 }
             }
         }

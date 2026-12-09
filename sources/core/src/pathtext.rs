@@ -500,6 +500,16 @@ pub fn plain(written: &str) -> Cow<'_, str> {
     }
 }
 
+/// Whether a line's `from` names the row `name` of its card (none: the card's head), as a path
+/// writes it — quoted where the name holds a separator.
+pub fn is_row(from: &str, name: &str) -> bool {
+    if name.is_empty() {
+        from.is_empty()
+    } else {
+        !from.is_empty() && names(from) == [name]
+    }
+}
+
 /// The names written one after another inside a card, read (`lines[].sku` → `lines`, `sku`): each
 /// unquoted, its `[…]` dropped.
 pub fn names(written: &str) -> Vec<String> {

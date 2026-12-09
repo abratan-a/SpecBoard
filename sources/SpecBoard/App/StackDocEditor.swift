@@ -12,30 +12,52 @@ struct StackDocEditor: View {
     /// Follow a `[[path]]` written in the version, from the card's section.
     var onOpenPath: (String, String?) -> Void
 
-    @State private var writing = false
+    /// The version open being written (「編集」) rather than read: the model's, which the find bar and the menu read.
+    private var writing: Bool { model.writing == doc.id }
     @State private var draft = ""
     /// The card and the version `draft` was taken from: a draft is only ever saved back to it.
     @State private var draftOf: (card: String, version: String)?
     @State private var selection: TextSelection?
+    /// What the preview beside it shows of `draft`: the draft once typing stops.
+    @State private var preview = DraftPreview()
     @State private var adding = false
     @State private var newKey = ""
     @State private var deleting = false
 
-    private var open: StackVersion? { doc.openVersion }
+    /// The version open; while the card is compared, the one shown compared (`AppModel.comparedVersion`).
+    private var open: StackVersion? {
+        model.comparedVersion(doc.id).flatMap { name in doc.versions.first { $0.name == name } } ?? doc.openVersion
+    }
     private var openIndex: Int? { open.flatMap { version in doc.versions.firstIndex { $0.name == version.name } } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
+            CompareBand(model: model, card: doc)
             versionBar
             Divider()
-            content
+            if let compared = model.compared(doc.id), let detail = model.detail {
+                // The version shown compared with the same version in main, read only.
+                ComparedDocument(model: model, compared: compared, refs: refs(detail))
+            } else {
+                content
+                    .overlay(alignment: .topTrailing) { FindBarView(model: model, card: doc.id) }
+            }
         }
         .onDisappear { save() }
         .onChange(of: open?.name) { _, _ in
-            // Another version open: what was written goes to the one it was taken from.
+            // Another version shown: the find bar's word is looked for in it from the first place.
+            model.findFromTheStart(doc.id)
+        }
+        .onChange(of: doc.openVersion?.name) { _, _ in
+            // Another version open: what was written goes to the one it was taken from. Not one shown compared:
+            // writing goes on in the version open once the compare ends.
             if writing { finishWriting() }
+        }
+        // Read again from elsewhere (a document opened from the nav panel's `text:`): what was written is saved.
+        .onChange(of: writing) { _, now in
+            if !now { save() }
         }
         .alert(L10n[.Docs.versionAdd], isPresented: $adding) {
             TextField(L10n[.Docs.versionKeyPlaceholder], text: $newKey)
@@ -43,7 +65,7 @@ struct StackDocEditor: View {
                 let key = newKey.trimmingCharacters(in: .whitespaces)
                 guard !key.isEmpty else { return }
                 save()
-                writing = false
+                model.writing = nil
                 model.addVersion(doc.id, key: key)
             }
             Button(L10n[.Common.actionCancel], role: .cancel) {}
@@ -54,7 +76,7 @@ struct StackDocEditor: View {
             Button(L10n[.Common.actionDelete], role: .destructive) {
                 guard let open else { return }
                 draftOf = nil
-                writing = false
+                model.writing = nil
                 model.deleteVersion(doc.id, open.name)
             }
             // Said, as every window's: one left to the system is said in English.
@@ -71,13 +93,15 @@ struct StackDocEditor: View {
             EmptyView()
         } tools: {
             if writing, let detail = model.detail { pickers(detail) }
-            Picker("", selection: Binding.choice({ writing }, { $0 ? startWriting() : finishWriting() })) {
-                BarLabel(title: L10n[.Docs.modeView], systemImage: "eye").tag(false)
-                BarLabel(title: L10n[.Common.actionEdit], systemImage: "pencil").tag(true)
+            if !model.isComparing(doc.id) {
+                Picker("", selection: Binding.choice({ writing }, { $0 ? startWriting() : finishWriting() })) {
+                    BarLabel(title: L10n[.Docs.modeView], systemImage: "eye").tag(false)
+                    BarLabel(title: L10n[.Common.actionEdit], systemImage: "pencil").tag(true)
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                .disabled(!editable || open == nil)
+                .help(L10n[.Docs.modeStackHelp])
             }
-            .labelsHidden().pickerStyle(.segmented).fixedSize()
-            .disabled(!editable || open == nil)
-            .help(L10n[.Docs.modeStackHelp])
             CardTools(model: model, card: doc, editable: editable, writing: nil) {
                 model.open(.card($0))
             }
@@ -97,10 +121,16 @@ struct StackDocEditor: View {
                            selection: Binding(get: { open?.name ?? "" },
                                               set: { name in
                                                   guard name != open?.name else { return }
-                                                  model.openVersion(doc.id, name)
+                                                  // Compared, another version is shown compared, the one open
+                                                  // left as it is.
+                                                  if model.isComparing(doc.id) {
+                                                      model.compareVersion(name)
+                                                  } else {
+                                                      model.openVersion(doc.id, name)
+                                                  }
                                               }))
                     .fixedSize()
-                .disabled(!model.canSetLooks)
+                .disabled(!model.canSetLooks && !model.isComparing(doc.id))
                 .help(L10n[.Docs.versionSelectHelp])
             }
             Spacer(minLength: 8)
@@ -139,10 +169,16 @@ struct StackDocEditor: View {
                         .scrollContentBackground(.hidden)
                         .padding(12)
                         .frame(maxWidth: .infinity)
+                        // Written in from elsewhere too (the model's): the version open as it is now is what is written.
+                        .onAppear {
+                            take()
+                            preview.show(draft)
+                        }
+                        .onChange(of: draft) { _, typed in preview.type(typed) }
                     Divider()
                     ScrollView {
                         if let detail = model.detail {
-                            MarkdownView(text: StackVersion(name: open.name, key: open.key, heading: open.heading, body: draft).page,
+                            MarkdownView(text: StackVersion(name: open.name, key: open.key, heading: open.heading, body: preview.text).page,
                                          size: 13, refs: refs(detail))
                                 .padding(.horizontal, 20).padding(.vertical, 16)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -153,7 +189,8 @@ struct StackDocEditor: View {
             } else if let detail = model.detail {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        MarkdownView(text: open.page, size: 13, refs: refs(detail))
+                        MarkdownView(text: open.page, size: 13, refs: refs(detail),
+                                     find: model.finds[doc.id], found: { [model, id = doc.id] in model.found(id, word: $0, count: $1, current: $2) })
                         if open.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             HStack(spacing: 10) {
                                 Text(L10n[.Docs.versionNoBody]).foregroundStyle(.secondary)
@@ -175,7 +212,7 @@ struct StackDocEditor: View {
     }
 
     private func refs(_ detail: ProjectDetail) -> MarkdownRefs {
-        NoteEditor.refs(doc, detail, outside: model.isBoardOpen ? model.outsideDetail : nil, open: onOpenPath)
+        NoteEditor.refs(doc, detail, model: model, outside: model.isBoardOpen ? model.outsideDetail : nil, open: onOpenPath)
     }
 
     /// A link or a diagram put in where the cursor is, each picked from the project.
@@ -195,20 +232,28 @@ struct StackDocEditor: View {
     }
 
     private func startWriting() {
-        guard let open else { return }
+        guard open != nil else { return }
+        take()
+        model.writing = doc.id
+    }
+
+    /// The version open as it is now, to be written.
+    private func take() {
+        guard draftOf == nil, let open else { return }
         draft = open.body
         draftOf = (doc.id, open.name)
         selection = nil
-        writing = true
+        model.unsaved[doc.id] = { save() }
     }
 
     private func finishWriting() {
         save()
-        writing = false
+        model.writing = nil
     }
 
     private func save() {
         keep()
+        if let taken = draftOf { model.unsaved[taken.card] = nil }
         draftOf = nil
     }
 

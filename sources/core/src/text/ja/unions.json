@@ -1,0 +1,15 @@
+{
+  "unions.either": "{list} か {last}",
+  "unions.line.kinds": "1 つのフィールドから出る内包の線は同じ種類の線です（{from} から {first} と {second}）",
+  "unions.line.member": "和の相手は entity と value だけです（{card} は {kind}。文字や数も受けるのは also）",
+  "unions.one": "{value}",
+  "unions.problem.noField": "判別子 {d} というフィールドはありません",
+  "unions.problem.variant": "variants の値 {value} は、判別子 {d} の値（{values}）にありません",
+  "unions.problem.when": "内包の線（→ {to}）の when の値 {value} は、判別子 {d} の値（{values}）にありません",
+  "unions.when.all": "1 つのフィールドの内包の線は、全部に when を書くか、どれにも書かないかです（{from}）",
+  "unions.when.field": "when の field はカードの判別子（{d}）です（{written} と書いてあります）",
+  "unions.when.nested": "when は一番上のフィールドから出る内包の線にだけ書けます（{from}。判別子は一番上のフィールドです）",
+  "unions.when.noDiscriminator": "when の field はカードの判別子です（{card} は判別子（discriminator）を持ちません）",
+  "unions.when.twice": "when の equals {equals} はもうあります（1 つの値に相手は 1 つ）",
+  "unions.when.variants": "when を書いた内包の線を持つフィールドは variants を持ちません（フィールドが出る枝は when の値で言います）"
+}

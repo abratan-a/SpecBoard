@@ -306,7 +306,7 @@ check_app() {  # the app inside the DMG: Developer ID, secure timestamp and Hard
     check_signature "$app" "アプリ" code
     check_signature "$app/Contents/Frameworks/libspecboard_ffi.dylib" "コアの dylib" code
     check_signature "$app/Contents/MacOS/specboard-agent" "エージェント" code
-    [[ -f $app/Contents/Resources/specboard-agent-linux-x86_64 ]] || stop "Linux 用のエージェントが入っていません"
+    [[ -f $app/Contents/Resources/specboard-agent-linux-x86_64.gz ]] || stop "Linux 用のエージェントが入っていません"
   ) || rc=$?
   hdiutil detach -quiet "$mount" || true
   (( rc == 0 )) || exit "$rc"

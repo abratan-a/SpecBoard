@@ -70,7 +70,7 @@ fn columns(conn: &Connection, table: &str) -> Result<Vec<String>, String> {
 /// The marks of the store's form.
 fn form(conn: &Connection) -> Result<Vec<String>, String> {
     let mut stmt = conn
-        .prepare("SELECT name FROM _migrations ORDER BY name")
+        .prepare_cached("SELECT name FROM _migrations ORDER BY name")
         .map_err(db)?;
     stmt.query_map([], |r| r.get::<_, String>(0))
         .map_err(db)?
@@ -78,8 +78,8 @@ fn form(conn: &Connection) -> Result<Vec<String>, String> {
         .map_err(db)
 }
 
-/// The project `project` whole: `{form, project, tables: {<table>: [{<column>: <value>}]}}`. With
-/// `machine`, what the store keeps of this machine for it as well (`MACHINE_TABLES`).
+/// The project `project` whole: `{form, project, tables: {<table>: [{<column>: <value>}]}, digest}`.
+/// With `machine`, what the store keeps of this machine for it as well (`MACHINE_TABLES`).
 pub fn bundle(conn: &Connection, project: &str, machine: bool) -> Result<Value, String> {
     let there: bool = conn
         .query_row(
@@ -144,7 +144,42 @@ pub fn bundle(conn: &Connection, project: &str, machine: bool) -> Result<Value, 
             .collect::<Result<Vec<_>, String>>()?;
         tables.insert(table.to_string(), Value::Array(rows));
     }
-    Ok(json!({ "form": form(conn)?, "project": project, "tables": tables }))
+    let digest = digest(&tables);
+    Ok(json!({ "form": form(conn)?, "project": project, "tables": tables, "digest": digest }))
+}
+
+/// What a bundle holds of the project itself (`TABLES`, not the machine's), as one SHA-256 in hex: the
+/// same while nothing of the project is written, and another after any write that would go with it —
+/// a commit joined by a window's later writes too, which no count of commits tells.
+fn digest(tables: &Map<String, Value>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for (table, _) in TABLES {
+        hasher.update(table.as_bytes());
+        hasher.update([0]);
+        // Each row on its own, in an order of their own: two readings of the same rows say the same
+        // whatever order the store gave them in.
+        if let Some(Value::Array(rows)) = tables.get(table) {
+            let mut each: Vec<String> = rows.iter().map(Value::to_string).collect();
+            each.sort_unstable();
+            for row in each {
+                hasher.update(row.as_bytes());
+                hasher.update([0x1e]);
+            }
+        }
+        hasher.update([0]);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The digest of what a bundle of the project would hold now (`bundle`'s `digest`).
+pub fn bundle_digest(conn: &Connection, project: &str) -> Result<String, String> {
+    let read = bundle(conn, project, false)?;
+    Ok(read["digest"].as_str().unwrap_or_default().to_string())
 }
 
 fn sql_value(value: &Value) -> rusqlite::types::Value {

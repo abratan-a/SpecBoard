@@ -1,8 +1,11 @@
-//! A flow as Markdown: what it is, its picture, then each node in the flow's order — what starts
-//! it, the rows it does, the ways it parts, what it waits for, the flow it runs, what it gives
-//! back — and where each goes on. A reader is given the whole flow in one text, not a node at a
-//! time. `card_read`'s `as: markdown` and a page of charts are made by the same hands: the one
-//! gives the paths `[[…]]` as written, the other as a document writes them out.
+//! A flow as Markdown: what it is, then each node in the flow's order as one item of a list — its
+//! name, kind and label, what it does as its kind has it (what starts it, what it decides on, what
+//! it waits for, the flow it runs, what it gives back) and where it goes on, and below it, indented,
+//! what it says, its rows and the ways it parts. The flow's own nodes are said by their names and
+//! nothing is said twice: no picture (`as: diagram` draws it), so a reader is given every node of the
+//! whole flow in one short text. `card_read`'s `as: markdown` and a page of charts are made by the
+//! same hands: the one gives the paths `[[…]]` as written, the other as a document writes them out,
+//! after the flow's picture.
 
 use super::Project;
 use super::charts::{self, begin_partner, code, start_partner};
@@ -40,14 +43,9 @@ fn other(peers: &[String], program: Option<&str>, none: impl FnOnce() -> String)
     }
 }
 
-/// A node's own path, from the flow it is in.
-fn node_path(flow: &str, name: &str) -> String {
-    format!("[[{}]]", crate::pathtext::member(flow, name))
-}
-
-/// A row of a process node as a line of its table: where it is, what it does, with whom or on
-/// what, what it carries, what it says.
-fn step_cells(index: usize, step: &Step) -> Vec<String> {
+/// A row of a process node as one line: where it is, what it does, with whom or on what, what it
+/// carries, what it says.
+fn step_line(index: usize, step: &Step) -> String {
     let mut with = match step.op.as_str() {
         "read" | "write" => places(&step.paths),
         "sign" | "verify" => {
@@ -88,13 +86,20 @@ fn step_cells(index: usize, step: &Step) -> Vec<String> {
     if !step.returns.is_empty() {
         carries += &format!(" → {}", places(&step.returns));
     }
-    vec![
-        code(&format!("steps[{index}]")),
-        step.op.clone(),
-        with,
-        carries.trim().to_string(),
-        step.description.clone().unwrap_or_default(),
-    ]
+    let mut line = format!("{} {}", code(&format!("steps[{index}]")), step.op);
+    if !with.trim().is_empty() {
+        line += &format!(" {}", with.trim());
+    }
+    if !carries.trim().is_empty() {
+        line += &format!(
+            "; {}",
+            labelled(text!("flowdoc.label.carries"), carries.trim())
+        );
+    }
+    if let Some(said) = step.description.as_deref().filter(|d| !d.trim().is_empty()) {
+        line += &format!(" — {}", said.trim());
+    }
+    line
 }
 
 /// What a node says of itself as its kind has it, line by line, before where it goes on.
@@ -225,138 +230,146 @@ fn own_lines(node: &FlowNode) -> Vec<String> {
     lines
 }
 
-/// Where a node goes on, each way to the node's path: its next ones, an eval's branches in the
-/// order they are tried and its else, a run's failing, a wait's time running out.
-fn way_lines(node: &FlowNode, flow: &str) -> Vec<String> {
-    let to = |name: &str| node_path(flow, name);
+/// Where a node goes on below it, each way to a node's name: an eval's branches in the order they
+/// are tried and its else, a run's failing, a wait's time running out.
+fn way_lines(node: &FlowNode) -> Vec<String> {
+    let to = |name: &str| format!("→ {}", code(name));
     let mut lines = Vec::new();
-    if !node.nexts.is_empty() {
-        let label = if node.nexts.len() > 1 {
-            text!("flowdoc.label.nextParallel")
-        } else {
-            text!("flowdoc.label.next")
-        };
-        lines.push(labelled(
-            label,
-            crate::text::list_comma(&node.nexts.iter().map(|n| to(n)).collect::<Vec<_>>()),
-        ));
-    }
     for branch in &node.branches {
-        lines.push(labelled(
+        lines.push(format!(
+            "{} {}",
             text!("flowdoc.label.condition", when = branch.when),
-            to(&branch.next),
+            to(&branch.next)
         ));
     }
     if let Some(otherwise) = &node.otherwise {
-        lines.push(labelled(text!("flowdoc.label.otherwise"), to(otherwise)));
+        lines.push(format!(
+            "{} {}",
+            text!("flowdoc.label.otherwise"),
+            to(otherwise)
+        ));
     }
     if let Some(error) = &node.on_error {
-        lines.push(labelled(text!("flowdoc.label.onFailure"), to(error)));
+        lines.push(format!(
+            "{} {}",
+            text!("flowdoc.label.onFailure"),
+            to(error)
+        ));
     }
     if let Some(timeout) = &node.on_timeout {
-        lines.push(labelled(text!("flowdoc.label.onTimeout"), to(timeout)));
+        lines.push(format!(
+            "{} {}",
+            text!("flowdoc.label.onTimeout"),
+            to(timeout)
+        ));
     }
     lines
 }
 
-/// One node: its heading (its name and kind) at `depth`, its label and description, what it
-/// does, and where it goes on.
-fn node_markdown(node: &FlowNode, flow: &str, depth: usize, r: &dyn Fn(&str) -> String) -> String {
-    let mut parts = vec![format!(
-        "{} {}",
-        "#".repeat(depth.min(6)),
-        text!("flowdoc.node.heading", name = node.name, kind = node.kind)
-    )];
+/// One node as one item: a line of its name, kind and label, what it does as its kind has it and
+/// the nodes it goes on to; below it, indented, its description, then its rows and its other ways
+/// each an item of their own.
+fn node_item(node: &FlowNode, r: &dyn Fn(&str) -> String) -> String {
+    let mut head = format!("{} {}", code(&node.name), node.kind);
     if let Some(label) = node.label.as_deref().filter(|l| !l.trim().is_empty()) {
-        parts.push(format!("**{}**", documents::text(label)));
+        head += &text!("flowdoc.node.label", label = documents::text(label));
     }
-    if let Some(description) = node.description.as_deref().filter(|d| !d.trim().is_empty()) {
-        parts.push(r(description).trim().to_string());
+    let own = own_lines(node);
+    if !own.is_empty() {
+        head += &format!(" — {}", own.join("; "));
     }
-    // One list of what it is and where it goes on; a process's rows between them as a table.
-    let mut lines = own_lines(node);
-    if node.kind == "process" && !node.steps.is_empty() {
-        if !lines.is_empty() {
-            parts.push(list(&std::mem::take(&mut lines), r));
-        }
-        let columns = [
-            text!("flowdoc.column.row"),
-            "do".to_string(),
-            text!("flowdoc.column.partnerOrPath"),
-            text!("flowdoc.column.carries"),
-            text!("common.label.description"),
-        ];
-        let cells: Vec<Vec<String>> = node
-            .steps
+    if !node.nexts.is_empty() {
+        let names =
+            crate::text::list_comma(&node.nexts.iter().map(|n| code(n)).collect::<Vec<_>>());
+        head += &format!(
+            " → {}",
+            if node.nexts.len() > 1 {
+                text!("flowdoc.next.parallel", names)
+            } else {
+                names
+            }
+        );
+    }
+    let mut out = format!("- {}", one_line(&r(&head)));
+    let described = node
+        .description
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| r(d).trim().to_string());
+    if let Some(said) = &described {
+        out += "\n\n";
+        out += &said
+            .lines()
+            .map(|l| {
+                if l.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("  {l}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    let mut below: Vec<String> = Vec::new();
+    if node.kind == "process" {
+        below.extend(node.steps.iter().enumerate().map(|(i, s)| step_line(i, s)));
+    }
+    below.extend(way_lines(node));
+    if !below.is_empty() {
+        out += if described.is_some() { "\n\n" } else { "\n" };
+        out += &below
             .iter()
-            .enumerate()
-            .map(|(i, s)| step_cells(i, s))
-            .collect();
-        parts.push(documents::table(&columns, &cells, r));
+            .map(|l| format!("  - {}", one_line(&r(l))))
+            .collect::<Vec<_>>()
+            .join("\n");
     }
-    lines.extend(way_lines(node, flow));
-    if !lines.is_empty() {
-        parts.push(list(&lines, r));
-    }
-    parts.join("\n\n")
+    out
 }
 
-fn list(lines: &[String], r: &dyn Fn(&str) -> String) -> String {
-    lines
-        .iter()
-        .map(|l| format!("- {}", r(l).replace('\n', " ")))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// A text on one line of a list: its line breaks as spaces.
+fn one_line(text: &str) -> String {
+    text.replace('\n', " ")
 }
 
-/// A flow below its own heading: its description, its picture (`diagram`, the mermaid text), then
-/// its nodes in the flow's order, each a heading at `depth`. `r` writes a text with its paths
-/// `[[…]]` as the reader is given them.
-pub fn body(
-    flow: &Card,
-    project: &Project,
-    diagram: &str,
-    depth: usize,
-    r: &dyn Fn(&str) -> String,
-) -> String {
-    let path = exported_path(&project.full(flow));
+/// A flow below its own heading: its description, its picture when there is one (`diagram`, the
+/// mermaid text), then its nodes in the flow's order, one item each. `r` writes a text with its
+/// paths `[[…]]` as the reader is given them.
+pub fn body(flow: &Card, diagram: Option<&str>, r: &dyn Fn(&str) -> String) -> String {
     let mut parts = Vec::new();
     if !flow.description.trim().is_empty() {
         parts.push(r(&flow.description).trim().to_string());
     }
-    parts.push(format!(
-        "```mermaid\n{}\n```",
-        diagram.trim_end_matches('\n')
-    ));
-    for node in &flow.nodes {
-        parts.push(node_markdown(node, &path, depth, r));
+    if let Some(diagram) = diagram {
+        parts.push(format!(
+            "```mermaid\n{}\n```",
+            diagram.trim_end_matches('\n')
+        ));
+    }
+    let nodes: Vec<String> = flow.nodes.iter().map(|n| node_item(n, r)).collect();
+    if !nodes.is_empty() {
+        parts.push(nodes.join("\n"));
     }
     parts.join("\n\n")
 }
 
-/// A flow as `card_read`'s `as: markdown` gives it: its label or name as the title, then
-/// `body` — its flowchart as `as: diagram` draws it, its nodes, the paths `[[…]]` as written.
+/// A flow as `card_read`'s `as: markdown` gives it: its label or name as the title, then `body`
+/// with no picture — its nodes, the paths `[[…]]` as written.
 pub fn as_written(flow: &Card, project: &Project) -> String {
     let title = if flow.label.is_empty() {
         &flow.name
     } else {
         &flow.label
     };
-    let diagram = charts::render_drawn(flow, project, "flowchart");
     format!(
         "# {title}\n\n{}",
-        body(
-            flow,
-            project,
-            &diagram,
-            2,
-            &|t: &str| documents::as_written(t, flow, project)
-        )
+        body(flow, None, &|t: &str| documents::as_written(
+            t, flow, project
+        ))
     )
 }
 
-/// A flow on a page of charts at `here`: `body` with its picture as the page draws it and its
-/// paths written out as a document's are, its nodes a heading below the flow's.
+/// A flow on a page of charts at `here`: its picture as the page draws it, then `body`'s nodes,
+/// its paths written out as a document's are.
 pub fn on_page(
     flow: &Card,
     project: &Project,
@@ -364,7 +377,7 @@ pub fn on_page(
     paths: &HashMap<String, String>,
 ) -> String {
     let diagram = charts::render(flow, project, None);
-    body(flow, project, &diagram, 3, &|t: &str| {
+    body(flow, Some(&diagram), &|t: &str| {
         documents::render(t, flow, project, here, paths)
     })
 }

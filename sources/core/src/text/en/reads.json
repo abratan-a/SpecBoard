@@ -47,7 +47,7 @@
   "reads.lines.shape": "lines is {from, to} (line numbers start at 1)",
   "reads.lines.stray": "lines cannot take {stray} (from, to)",
   "reads.lines.toBefore": "lines.to is before lines.from",
-  "reads.markdown.cannotRead": "as: markdown reads documents (structdoc, freedoc, stackdoc and their versions), notes, tables (table) and flows ({card} is {kind})",
+  "reads.markdown.cannotRead": "as: markdown reads {kinds} (a structdoc's item and a stackdoc's version alone too; {card} is {kind})",
   "reads.places.ghost": "places in include is the boxes of a goal's contents map ({path} is a card ghost). For the ghost's own box use include: [\"at\"]; for the boxes of a section's diagram, use include: [\"places\"] of section_read",
   "reads.places.notCard": "places in include is the boxes of a goal's contents map ({path} is a field or the like, which has no box). For the boxes of a section's diagram, use include: [\"places\"] of section_read",
   "reads.places.notMapped": "places in include is the boxes of a goal's contents map ({card} is {kind}). For a card's own box use include: [\"at\"]; for the boxes of a section's diagram, use include: [\"places\"] of section_read",

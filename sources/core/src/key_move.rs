@@ -76,7 +76,9 @@ fn move_doc_by(doc: &Obj, before: &[(&str, &str)]) -> Option<Obj> {
 /// Every project of the store moved.
 pub fn move_all(conn: &Connection) -> Result<(), String> {
     let projects: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM projects").map_err(sql)?;
+        let mut stmt = conn
+            .prepare_cached("SELECT id FROM projects")
+            .map_err(sql)?;
         stmt.query_map([], |r| r.get(0))
             .map_err(sql)?
             .collect::<Result<_, _>>()
@@ -118,7 +120,9 @@ pub fn move_project(conn: &Connection, project: &str) -> Result<(), String> {
 /// the project's own kinds.
 pub fn move_mr_all(conn: &Connection) -> Result<(), String> {
     let projects: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM projects").map_err(sql)?;
+        let mut stmt = conn
+            .prepare_cached("SELECT id FROM projects")
+            .map_err(sql)?;
         stmt.query_map([], |r| r.get(0))
             .map_err(sql)?
             .collect::<Result<_, _>>()
@@ -160,7 +164,9 @@ pub fn move_mr_project(conn: &Connection, project: &str) -> Result<(), String> {
 /// `core_0011_work_branch`).
 pub fn move_work_branch_all(conn: &Connection) -> Result<(), String> {
     let projects: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM projects").map_err(sql)?;
+        let mut stmt = conn
+            .prepare_cached("SELECT id FROM projects")
+            .map_err(sql)?;
         stmt.query_map([], |r| r.get(0))
             .map_err(sql)?
             .collect::<Result<_, _>>()

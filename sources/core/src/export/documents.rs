@@ -51,14 +51,15 @@ pub fn table(columns: &[String], cells: &[Vec<String>], cell: &dyn Fn(&str) -> S
     lines.join("\n")
 }
 
-/// What an item's heading says of its row besides its title (`rows_markdown`).
+/// What an item's heading says of its row besides its title, and what is said above each other
+/// row (`rows_markdown`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowNames {
     /// Nothing.
     No,
-    /// Its path in the document under it as a comment (`<!-- row intro.goal -->`): a body's
-    /// `[[Doc.intro.goal]]` is found by it though the heading says something else, and a drawn page
-    /// does not show it.
+    /// Its path in the document as a comment (`<!-- row intro.goal -->`), under an item's heading
+    /// and above what any other row says: a body's `[[Doc.intro.goal]]` is found by it though the
+    /// heading says something else or there is none, and a drawn page does not show it.
     Marked,
     /// That, and an anchor of the path above it (`row_anchor`), for a link written out to land on.
     Anchored,
@@ -161,7 +162,14 @@ fn rows_parts(
                         || c == '\u{0C}'
                 });
                 if !text.is_empty() {
-                    parts.push(text.to_string());
+                    // Its path just above it, as an item's below its heading: a body's
+                    // `[[Doc.time.format]]` is found by it, and a drawn page does not show it.
+                    parts.push(match named {
+                        RowNames::No => text.to_string(),
+                        RowNames::Marked | RowNames::Anchored => {
+                            format!("{}\n{text}", charts::marker(&format!("row {path}")))
+                        }
+                    });
                 }
             }
         }
@@ -181,30 +189,25 @@ fn card_table(
 ) -> Option<String> {
     match card.kind.as_str() {
         "entity" | "value" => {
+            // A default and what values are held to, each a column only when a field has one.
+            let mut said = (false, false);
+            crate::tools::check::walk_fields(&card.fields, &mut |field, _| {
+                said.0 |= field.default_value.is_some();
+                said.1 |= super::held_said(field).is_some();
+            });
             let mut cells: Vec<Vec<String>> = Vec::new();
             fn walk(
                 list: &[Field],
                 trail: &[String],
                 project: &Project,
                 render: &dyn Fn(&str) -> String,
+                said: (bool, bool),
                 cells: &mut Vec<Vec<String>>,
             ) {
                 for field in list {
                     let mut path = trail.to_vec();
                     path.push(crate::pathtext::quote(&field.name).into_owned());
-                    let mut kind = if field.is_ref() {
-                        field
-                            .ref_schema_id
-                            .as_deref()
-                            .and_then(|id| project.card(id))
-                            .map(|c| c.name.clone())
-                            .unwrap_or_else(|| "ref".into())
-                    } else {
-                        field.kind.clone()
-                    };
-                    if field.is_array {
-                        kind += "[]";
-                    }
+                    let mut kind = crate::tools::instances::type_label(project, field);
                     if field.is_nullable {
                         kind += " | null";
                     }
@@ -215,7 +218,7 @@ fn card_table(
                     } else {
                         format!("{} — {}", field.label, field.description)
                     };
-                    cells.push(vec![
+                    let mut row = vec![
                         charts::code(&path.join(".")),
                         kind,
                         if field.is_required {
@@ -223,19 +226,60 @@ fn card_table(
                         } else {
                             String::new()
                         },
-                        render(&about),
-                    ]);
-                    walk(&field.children, &path, project, render, cells);
+                    ];
+                    if said.0 {
+                        row.push(field.default_value.as_ref().map_or_else(String::new, |v| {
+                            charts::code(&crate::ojson::compact(&super::sorted(v)))
+                        }));
+                    }
+                    if said.1 {
+                        row.push(super::held_said(field).unwrap_or_default());
+                    }
+                    row.push(render(&about));
+                    cells.push(row);
+                    walk(&field.children, &path, project, render, said, cells);
                 }
             }
-            walk(&card.fields, &[], project, render, &mut cells);
-            let columns: Vec<String> = vec![
+            walk(&card.fields, &[], project, render, said, &mut cells);
+            let mut columns: Vec<String> = vec![
                 text!("exportDocs.column.name"),
                 text!("exportDocs.column.type"),
                 text!("exportDocs.column.required"),
-                text!("exportDocs.column.description"),
             ];
-            Some(table(&columns, &cells, &|c| c.to_string()))
+            if said.0 {
+                columns.push(text!("exportDocs.column.default"));
+            }
+            if said.1 {
+                columns.push(text!("exportDocs.column.held"));
+            }
+            columns.push(text!("exportDocs.column.description"));
+            let fields = table(&columns, &cells, &|c| c.to_string());
+            if card.indexes.is_empty() {
+                return Some(fields);
+            }
+            // Its indexes under its fields: the fields each is over, and whether it is unique.
+            let indexes: Vec<Vec<String>> = card
+                .indexes
+                .iter()
+                .map(|index| {
+                    vec![
+                        text(&index.fields.join(", ")),
+                        if index.unique {
+                            text!("exportDocs.cell.unique")
+                        } else {
+                            String::new()
+                        },
+                    ]
+                })
+                .collect();
+            let columns = [
+                text!("exportDocs.column.index"),
+                text!("exportDocs.column.unique"),
+            ];
+            Some(format!(
+                "{fields}\n\n{}",
+                table(&columns, &indexes, &|c| c.to_string())
+            ))
         }
         // A table: the table its rules build.
         crate::kinds::TABLE => Some(links(&crate::tools::tables::markdown(
@@ -263,26 +307,40 @@ fn card_table(
             ) {
                 for field in list {
                     let value = values.and_then(|o| o.get(&field.name));
-                    // A branch of a discriminator, when it is written.
-                    if !field.variants.is_empty() && value.is_none() {
+                    // A branch of a discriminator, when it is written; a field its lines' `when`
+                    // limits, in their branches.
+                    if value.is_none()
+                        && (!field.variants.is_empty()
+                            || !crate::tools::instances::in_branch(
+                                field,
+                                values.and_then(Value::as_object),
+                            ))
+                    {
                         continue;
                     }
                     let mut path = trail.to_vec();
                     path.push(crate::pathtext::quote(&field.name).into_owned());
-                    let kind = crate::tools::instances::type_label(project, field);
+                    // A union's value is said as the shape it is read by.
+                    let read_by = |given: Option<&Value>| {
+                        crate::tools::instances::member_for(
+                            project,
+                            field,
+                            given.unwrap_or(&Value::Null),
+                            values.and_then(Value::as_object),
+                        )
+                        .filter(|target| target.kind != "enum")
+                    };
+                    let several = field.is_ref() && field.is_union();
                     let element: &[Field] = if field.is_object() {
                         &field.children
                     } else if field.is_ref() {
-                        match field
-                            .ref_schema_id
-                            .as_deref()
-                            .and_then(|id| project.card(id))
-                        {
-                            Some(target) if target.kind != "enum" => &target.fields,
-                            _ => &[],
-                        }
+                        read_by(value).map_or(&[], |target| &target.fields)
                     } else {
                         &[]
+                    };
+                    let kind = match read_by(value) {
+                        Some(target) if several && !field.is_array => target.name.clone(),
+                        _ => crate::tools::instances::type_label(project, field),
                     };
                     // An array, element by element: its fields under each, a plain value on its
                     // row.
@@ -302,6 +360,14 @@ fn card_table(
                             if let Some(last) = at.last_mut() {
                                 last.push_str(&format!("[{i}]"));
                             }
+                            // Each element of a union's array is read by its own shape.
+                            let (element, one) = match read_by(Some(item)) {
+                                Some(target) if several => {
+                                    (target.fields.as_slice(), target.name.clone())
+                                }
+                                _ if several => (&[][..], one.clone()),
+                                _ => (element, one.clone()),
+                            };
                             if !element.is_empty() && item.is_object() {
                                 cells.push(vec![
                                     charts::code(&at.join(".")),
@@ -639,6 +705,95 @@ pub fn markdown_as_written(note: &Card, project: &Project) -> String {
     )
 }
 
+/// A shape or a data card as `card_read`'s `as: markdown` gives it: its label as the heading, what
+/// it is, then the tables the export's documents write of it (`card_table`), then its rules (the
+/// card's, and each field's after the field's path) and its lines other than its shape — its paths
+/// as written, and nothing of where it sits or what points back at it, which an implementer does
+/// not need. None for another kind.
+pub fn shape_as_written(card: &Card, project: &Project) -> Option<String> {
+    if !SHAPE_KINDS.contains(&card.kind.as_str()) {
+        return None;
+    }
+    let r = |t: &str| as_written(t, card, project);
+    let links = |t: &str| t.to_string();
+    let title = if card.label.is_empty() {
+        &card.name
+    } else {
+        &card.label
+    };
+    let mut parts = vec![format!("# {}", text(title))];
+    let about = r(&card.description);
+    if !about.trim().is_empty() {
+        parts.push(about.trim().to_string());
+    }
+    if let Some(d) = card.discriminator.as_deref().filter(|d| !d.is_empty()) {
+        parts.push(text!("exportDocs.shape.discriminator", field = code(d)));
+    }
+    if card.kind == crate::kinds::INSTANCE
+        && let Some(shape) = card.instance_of().and_then(|id| project.named(id))
+    {
+        parts.push(text!("exportDocs.shape.of", shape = format!("[[{shape}]]")));
+    }
+    if let Some(table) = card_table(card, project, &r, &links) {
+        parts.push(table);
+    }
+    let mut rules: Vec<String> = card
+        .rules
+        .iter()
+        .map(|rule| format!("- {}", super::rule_comment(rule)))
+        .collect();
+    crate::tools::check::walk_fields(&card.fields, &mut |field, trail| {
+        let path = crate::pathtext::join_names(trail.iter().map(String::as_str));
+        rules.extend(
+            field
+                .rules
+                .iter()
+                .map(|rule| format!("- {}: {}", code(&path), super::rule_comment(rule))),
+        );
+    });
+    if !rules.is_empty() {
+        parts.push(format!(
+            "## {}\n\n{}",
+            text!("exportDocs.shape.rules"),
+            rules.join("\n")
+        ));
+    }
+    let lines: Vec<String> = card
+        .connections
+        .iter()
+        .filter(|l| l.line != crate::kinds::OF_LINE)
+        .filter_map(|l| {
+            let to = line_target(l, project)?;
+            let from = if l.from.is_empty() {
+                crate::tools::HEAD
+            } else {
+                l.from.as_str()
+            };
+            let mut said = format!("- {}: {} → [[{to}]]", l.line, code(from));
+            if let Some(d) = l
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+            {
+                said += &format!(" — {}", r(d).trim());
+            }
+            Some(said)
+        })
+        .collect();
+    if !lines.is_empty() {
+        parts.push(format!(
+            "## {}\n\n{}",
+            text!("exportDocs.shape.lines"),
+            lines.join("\n")
+        ));
+    }
+    Some(parts.join("\n\n"))
+}
+
+/// The kinds `shape_as_written` writes.
+pub const SHAPE_KINDS: [&str; 4] = ["entity", "value", "enum", crate::kinds::INSTANCE];
+
 /// One version of a stackdoc as Markdown, written out to `here`: its heading and its body.
 pub fn version_markdown(
     note: &Card,
@@ -709,7 +864,7 @@ fn composed(
         return parts.join("\n\n");
     }
     if note.kind == "spec" {
-        return spec_markdown(note, title, r, named);
+        return spec_markdown(note, title, project, r, named);
     }
     if note.kind != "structdoc" {
         return r(&note.body);
@@ -723,8 +878,26 @@ fn composed(
 /// A spec as Markdown, as the spec documents read (`specboard://SpecBoard/Docs/Design:CardKinds`「仕様（spec）」):
 /// `# Feature:` and its title, its story under a heading in the language written out, what it says
 /// after it, then each scenario as a heading of its own marked by its name (as a structdoc's item)
-/// with its steps as a list, the keywords as Gherkin has them.
-fn spec_markdown(note: &Card, title: &str, r: &dyn Fn(&str) -> String, named: RowNames) -> String {
+/// with its steps as a list, the keywords as Gherkin has them. The tests a line of `testedBy` goes
+/// to are said where they hold: those of the card's head under what it says, a scenario's at its
+/// end — read with the scenario, not looked for elsewhere.
+fn spec_markdown(
+    note: &Card,
+    title: &str,
+    project: &Project,
+    r: &dyn Fn(&str) -> String,
+    named: RowNames,
+) -> String {
+    let tested = |from: &str| -> Option<String> {
+        let paths: Vec<String> = note
+            .connections
+            .iter()
+            .filter(|l| l.line == crate::kinds::TESTED_BY && crate::pathtext::is_row(&l.from, from))
+            .filter_map(|l| line_target(l, project))
+            .map(|p| code(&p))
+            .collect();
+        (!paths.is_empty()).then(|| crate::text::list_comma(&paths))
+    };
     let mut parts = vec![format!("# Feature: {title}")];
     let story: Vec<String> = [("as", "As"), ("iWant", "I want"), ("soThat", "So that")]
         .iter()
@@ -745,6 +918,9 @@ fn spec_markdown(note: &Card, title: &str, r: &dyn Fn(&str) -> String, named: Ro
     let about = note.spec_field("about");
     if !about.trim().is_empty() {
         parts.push(r(&about).trim_end().to_string());
+    }
+    if let Some(tests) = tested("") {
+        parts.push(text!("exportDocs.spec.testedByAll", tests));
     }
     for scenario in note.scenarios() {
         let title = if scenario.heading.is_empty() {
@@ -785,8 +961,26 @@ fn spec_markdown(note: &Card, title: &str, r: &dyn Fn(&str) -> String, named: Ro
         if !scenario.note.trim().is_empty() {
             parts.push(r(&scenario.note).trim_end().to_string());
         }
+        if let Some(tests) = tested(&scenario.name) {
+            parts.push(text!("exportDocs.spec.testedBy", tests));
+        }
     }
     parts.join("\n\n")
+}
+
+/// Where a line goes, as a path `card_read` takes: the card's, and the place in it after a `.`;
+/// none when the card is gone.
+fn line_target(line: &crate::model::Connection, project: &Project) -> Option<String> {
+    let to = line.to.as_deref()?;
+    let full = match project.card(to) {
+        Some(card) => project.full(card),
+        None => project.beyond.get(to)?.1.clone(),
+    };
+    Some(match line.at.as_deref().filter(|a| !a.is_empty()) {
+        Some(at) if crate::pathtext::has_section(at) => at.to_string(),
+        Some(at) => format!("{full}.{at}"),
+        None => full,
+    })
 }
 
 /// One item of a structdoc (or one row) as Markdown with its texts as written (`card_read`'s

@@ -61,7 +61,7 @@ struct NameAsk: Identifiable {
 
 /// The sheet a name is asked for in (`NameAsk`): the field focused when it opens, Return
 /// decides, Esc gives up, and the deciding button cannot be pressed while there is nothing
-/// to decide. Made like the sheet a card is added from (`ContentView.newSchemaPrompt`).
+/// to decide. Made like the sheet a card is added from (`NewCardSheet`).
 struct NameSheet: View {
     var ask: NameAsk
     /// Shuts the sheet: after deciding, and on giving up.

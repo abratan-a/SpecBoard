@@ -132,7 +132,7 @@ impl App {
         loop {
             let line = self.line();
             if line["t"] == "core" && line["id"] == id {
-                return (text_of(&line["answer"]), told);
+                return (answer_of(&line), told);
             }
             assert!(line["t"] == "changed", "{line}");
             told.push(line);
@@ -147,14 +147,19 @@ impl App {
     /// The next line: none in `LINE_WAIT`, the daemon gone (what `attach` says to closed) or a
     /// line not JSON fails the test.
     fn line(&mut self) -> Value {
-        let text = match self.lines.recv_timeout(LINE_WAIT) {
+        let text = self.raw_line();
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("JSON でない行: {text:?}（{e}）"))
+    }
+
+    /// The next line as it was written.
+    fn raw_line(&mut self) -> String {
+        match self.lines.recv_timeout(LINE_WAIT) {
             Ok(text) => text,
             Err(RecvTimeoutError::Timeout) => panic!("{LINE_WAIT:?} 待っても 1 行も来ない"),
             Err(RecvTimeoutError::Disconnected) => {
                 panic!("attach の出力が閉じた（daemon が落ちた）")
             }
-        };
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("JSON でない行: {text:?}（{e}）"))
+        }
     }
 
     /// A request of the core's, its answer (what changed told meanwhile set aside).
@@ -165,7 +170,7 @@ impl App {
         loop {
             let line = self.line();
             if line["t"] == "core" && line["id"] == id {
-                return text_of(&line["answer"]);
+                return answer_of(&line);
             }
             assert!(line["t"] == "changed", "{line}");
         }
@@ -182,6 +187,16 @@ impl Drop for App {
 /// The JSON a line carries as its text.
 fn text_of(said: &Value) -> Value {
     serde_json::from_str(said.as_str().expect("JSON の文字")).unwrap()
+}
+
+/// The core's answer a `core` line carries: put in as the core wrote it, not as text.
+fn answer_of(line: &Value) -> Value {
+    let answer = &line["answer"];
+    assert!(
+        answer.is_object(),
+        "answer が JSON のオブジェクトでない: {line}"
+    );
+    answer.clone()
 }
 
 fn projects(app: &mut App) -> Vec<String> {
@@ -284,6 +299,130 @@ fn an_app_reaches_the_agents_own_which_stays_when_it_goes() {
     assert_eq!(run(agent, &home, "stop").0, 0);
 }
 
+/// A daemon that has let go of its socket as it stops, but not yet of its lock (it is still on its
+/// way out — as the one of another build is when an app of this one comes): the one `attach` starts
+/// waits for it to be gone, rather than saying it could not start.
+#[test]
+fn a_daemon_on_its_way_out_is_waited_for_before_the_next_starts() {
+    let home = home();
+    let agent = Path::new(AGENT);
+    // The lock held as the daemon going holds it, its socket gone already: let go a moment later.
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join("agent.lock"))
+        .unwrap();
+    held.lock().unwrap();
+    let going = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        drop(held);
+    });
+    let (mut app, ready) = App::attach(agent, &home, "MacBook");
+    going.join().unwrap();
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert!(projects(&mut app).is_empty());
+    drop(app);
+    assert_eq!(run(agent, &home, "stop").0, 0);
+}
+
+/// The window an app names on its request goes inside the core's notice, to every app the daemon
+/// holds: the app tells its windows apart by it, and the daemon passes it on as it is.
+#[test]
+fn the_writing_window_goes_with_what_changed() {
+    let home = home();
+    let agent = Path::new(AGENT);
+    let (mut mine, _) = App::attach(agent, &home, "MacBook");
+    let (mut theirs, _) = App::attach(agent, &home, "iMac");
+    let (made, own) = mine
+        .core_told(json!({"op": "tool", "name": "project_create", "arguments": {"project": "机"}}));
+    assert!(made.get("error").is_none(), "{made}");
+    for _ in &own {
+        assert_eq!(theirs.line()["t"], "changed");
+    }
+    // The other app's lines, as many as the writer was told of.
+    let mut told_there = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|_| {
+                let line = theirs.line();
+                assert_eq!(line["t"], "changed", "{line}");
+                line
+            })
+            .collect()
+    };
+    let write = |name: &str, window: Option<u64>| {
+        let mut request = json!({"op": "tool", "name": "card_create", "arguments": {
+            "project": "机", "target": format!("Schemas:{name}"), "value": {"kind": "entity"},
+        }});
+        if let Some(window) = window {
+            request["window"] = window.into();
+        }
+        request
+    };
+
+    let (answer, own) = mine.core_told(write("Order", Some(2)));
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert!(!own.is_empty());
+    for line in &own {
+        assert_eq!(line["own"], true, "{line}");
+        assert_eq!(text_of(&line["notice"])["window"], 2, "{line}");
+    }
+    let there = told_there(own.len());
+    for (line, mine) in there.iter().zip(&own) {
+        assert_eq!(line["own"], false, "{line}");
+        assert_eq!(line["notice"], mine["notice"], "{line}");
+    }
+
+    let (answer, own) = mine.core_told(write("Customer", None));
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert!(!own.is_empty());
+    for line in own.iter().chain(&told_there(own.len())) {
+        assert!(text_of(&line["notice"]).get("window").is_none(), "{line}");
+    }
+    drop(mine);
+    drop(theirs);
+    assert_eq!(run(agent, &home, "stop").0, 0);
+}
+
+/// The core's answer is put in the line as the core wrote it — not written out again as text — and
+/// a request sent as JSON is answered as one sent as text: what the app parses once.
+#[test]
+fn a_core_answer_is_put_in_the_line_as_it_is() {
+    let home = home();
+    let (mut app, ready) = App::attach(Path::new(AGENT), &home, "MacBook");
+    assert_eq!(ready["t"], "ready", "{ready}");
+    let made =
+        app.core(json!({"op": "tool", "name": "project_create", "arguments": {"project": "店"}}));
+    assert!(made.get("error").is_none(), "{made}");
+    let request = json!({"op": "tool", "name": "project_read", "arguments": {"project": "店"}});
+
+    let mut answers = Vec::new();
+    for sent in [Value::String(request.to_string()), request.clone()] {
+        let id = app.next;
+        app.next += 1;
+        app.send(&json!({"t": "core", "id": id, "request": sent}));
+        let raw = loop {
+            let raw = app.raw_line();
+            if raw.starts_with(r#"{"t":"core""#) {
+                break raw;
+            }
+        };
+        let head = format!(r#"{{"t":"core","id":{id},"answer":"#);
+        assert!(raw.starts_with(&head), "{raw}");
+        let answer: Value = serde_json::from_str(&raw[head.len()..raw.len() - 1])
+            .unwrap_or_else(|e| panic!("answer が最後のキーでない: {raw}（{e}）"));
+        assert!(answer.is_object(), "{raw}");
+        answers.push(answer);
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert!(answers[0].to_string().contains("店"), "{}", answers[0]);
+
+    // What the core says to the same request asked of it directly, read beside the daemon.
+    let core = specboard_core::Core::open(home.join("data").join("specboard-core.db")).unwrap();
+    let direct: Value = serde_json::from_str(&core.call(&request.to_string())).unwrap();
+    assert_eq!(answers[0], direct);
+}
+
 /// The window's readings of a tree are answered apart from the app's other requests, in the order
 /// asked: a request sent behind them is not held until they are done. Readings of a project of
 /// some size and a ping are sent together; the order the answers come in is held, not the time.
@@ -313,7 +452,7 @@ fn the_windows_readings_of_a_tree_do_not_hold_the_apps_next_request() {
     while answered.len() < readings as usize + 1 {
         let line = app.line();
         if line["t"] == "core" {
-            assert!(text_of(&line["answer"]).get("error").is_none(), "{line}");
+            assert!(answer_of(&line).get("error").is_none(), "{line}");
             answered.push(line["id"].as_u64().unwrap());
         }
     }
@@ -425,5 +564,83 @@ fn an_app_reads_why_the_agent_cannot_start_in_its_screens_language_on_a_host_wit
             .chars()
             .any(|c| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}')),
         "{message}"
+    );
+}
+
+#[test]
+fn an_answer_the_app_does_not_take_whole_lets_the_app_go() {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    let home = home();
+    let (mut app, ready) = App::attach(Path::new(AGENT), &home, "MacBook");
+    assert_eq!(ready["t"], "ready", "{ready}");
+    let file = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/projects/large.json"),
+    )
+    .unwrap();
+    let read = app.core(json!({"op": "project_file_read", "text": file}));
+    assert!(read.get("error").is_none(), "{read}");
+    let project = app.core(json!({"op": "projects"}))["result"]["projects"][0]["id"].clone();
+
+    // An app straight on the socket, which asks for the whole project and then reads nothing.
+    let mut stuck = UnixStream::connect(home.join("agent.sock")).unwrap();
+    writeln!(stuck, "{}", json!({"t": "hello", "client": "Stuck"})).unwrap();
+    let mut said = Vec::new();
+    let mut byte = [0u8; 1];
+    while said.last() != Some(&b'\n') {
+        stuck.read_exact(&mut byte).unwrap();
+        said.push(byte[0]);
+    }
+    writeln!(
+        stuck,
+        "{}",
+        json!({"t": "core", "id": 1, "request": {"op": "project_detail", "project": project}})
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+
+    // Another app's write is answered without waiting on the one that does not read.
+    let started = std::time::Instant::now();
+    let (made, _) = app.core_told(
+        json!({"op": "tool", "name": "project_update", "arguments": {
+        "project": project, "value": {"description": "あとから"}}}),
+    );
+    let took = started.elapsed();
+    assert!(made.get("error").is_none(), "{made}");
+    assert!(
+        took < Duration::from_secs(1),
+        "ほかのアプリの書き込みが {took:?} 待った"
+    );
+
+    // Still not reading, for as long as its answer can take to be made on a slow machine and then
+    // wait on it for the daemon's 2 seconds: the daemon gives it up meanwhile.
+    std::thread::sleep(Duration::from_secs(5));
+    // What it is sent after the answer it could not take whole does not run on from the cut line:
+    // the connection is closed instead.
+    let _ = writeln!(
+        stuck,
+        "{}",
+        json!({"t": "core", "id": 2, "request": {"op": "ping"}})
+    );
+    // macOS refuses the option on a connection the other end closed already; reading ends at once then.
+    let _ = stuck.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut rest = Vec::new();
+    let closed = loop {
+        let mut chunk = [0u8; 65536];
+        match stuck.read(&mut chunk) {
+            Ok(0) => break true,
+            Ok(n) => rest.extend_from_slice(&chunk[..n]),
+            Err(_) => break false,
+        }
+    };
+    let rest = String::from_utf8_lossy(&rest);
+    assert!(
+        closed,
+        "接続が閉じられていない（{} バイト読んだ）",
+        rest.len()
+    );
+    assert!(
+        !rest.contains(r#""id":2"#),
+        "途中の行のあとに次の行がつながった"
     );
 }

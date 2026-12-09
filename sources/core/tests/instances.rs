@@ -1043,7 +1043,11 @@ fn a_data_card_and_a_table_are_as_tall_as_the_screen_draws_them() {
             {"name": "tags", "type": "string", "array": true}]}}),
     );
     let height = |path: &str| -> i64 {
-        let read = ok(&core, "card_read", json!({"target": path}));
+        let read = ok(
+            &core,
+            "card_read",
+            json!({"target": path, "value": {"include": ["at"]}}),
+        );
         read["bottomRight"]["y"].as_i64().unwrap() - read["topLeft"]["y"].as_i64().unwrap() + 1
     };
     // name, addr, addr.ip, addr.port, ports, ports[0], ports[0].number, ports[1],
@@ -1124,7 +1128,11 @@ fn a_data_card_and_a_table_are_as_tall_as_the_screen_draws_them() {
     ]
     .iter()
     .map(|p| {
-        let read = ok(&core, "card_read", json!({"target": p}));
+        let read = ok(
+            &core,
+            "card_read",
+            json!({"target": p, "value": {"include": ["at"]}}),
+        );
         (
             read["topLeft"]["x"].as_i64().unwrap(),
             read["topLeft"]["y"].as_i64().unwrap(),

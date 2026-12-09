@@ -296,22 +296,226 @@ pub(crate) fn update(
         ),
         None => keyed!("enumValues.line.changed", full = full.clone(), name = old),
     };
+    // The data is walked as the project is before the value is renamed: a union's member a value
+    // fits takes the old value, not the new.
+    let before = renamed.is_some().then(|| scope.detail(tx)).transpose()?;
     let said = write_back(tx, scope, id, list, &moves, line)?;
-    let rewritten = match &renamed {
-        Some(name) => {
+    let rewritten: (Vec<String>, Vec<String>) = match (&renamed, &before) {
+        (Some(name), Some(before)) => {
             faces_renamed(tx, scope, id, old, name)?;
-            data_renamed(tx, scope, id, old, name)?
+            let cards = names_renamed(tx, scope, before, id, old, name)?;
+            (data_renamed(tx, scope, before, id, old, name)?, cards)
         }
-        None => Vec::new(),
+        _ => (Vec::new(), Vec::new()),
     };
     let mut out = answer(tx, scope, id, &now, &said)?;
-    if !rewritten.is_empty()
-        && let Value::Object(body) = &mut out
-    {
-        body.insert(
-            "dataRewritten".into(),
-            Value::Array(rewritten.into_iter().map(Value::from).collect()),
-        );
+    if let Value::Object(body) = &mut out {
+        for (key, list) in [
+            ("dataRewritten", rewritten.0),
+            ("cardsRewritten", rewritten.1),
+        ] {
+            if !list.is_empty() {
+                body.insert(
+                    key.into(),
+                    Value::Array(list.into_iter().map(Value::from).collect()),
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The shapes that name the value `old` of the enum `id` as their own, written `now`: a default or a
+/// fixed value of a field whose values are the enum's, a field's `variants` and a line's `when` by a
+/// discriminator whose values are. The full paths of the cards written, found as the project was
+/// `before` the value was renamed.
+fn names_renamed(
+    tx: &mut Tx,
+    scope: &Scope,
+    before: &crate::model::Detail,
+    id: &str,
+    old: &str,
+    now: &str,
+) -> Result<Vec<String>, String> {
+    fn of_enum<'f>(fields: &'f [crate::model::Field], id: &str, out: &mut Vec<&'f str>) {
+        for field in fields {
+            if !field.is_union() && field.ref_schema_id.as_deref() == Some(id) {
+                out.push(&field.id);
+            }
+            of_enum(&field.children, id, out);
+        }
+    }
+    /// `old` in a value (or the elements of an array) written `now`; whether any was.
+    fn renamed(value: Option<&mut Value>, old: &str, now: &str) -> bool {
+        match value {
+            Some(Value::String(text)) if text == old => {
+                *text = now.to_string();
+                true
+            }
+            Some(Value::Array(items)) => items
+                .iter_mut()
+                .map(|item| renamed(Some(item), old, now))
+                .fold(false, |any, one| any | one),
+            _ => false,
+        }
+    }
+    fn rows(list: Option<&mut Value>, held: &[&str], variants: bool, old: &str, now: &str) -> bool {
+        let mut any = false;
+        for row in list.and_then(Value::as_array_mut).into_iter().flatten() {
+            let mine = row
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| held.contains(&id));
+            if let Some(Value::Object(fields)) = row.get_mut("fields") {
+                if mine {
+                    any |= renamed(fields.get_mut("default"), old, now);
+                    any |= renamed(fields.get_mut("const"), old, now);
+                }
+                if variants {
+                    any |= renamed(fields.get_mut("variants"), old, now);
+                }
+            }
+            let inner = row.get_mut("rows").and_then(|r| r.get_mut("fields"));
+            any |= rows(inner, held, variants, old, now);
+        }
+        any
+    }
+    let written = {
+        let project = crate::export::Project::new(before);
+        let mut docs = scope.docs(tx)?;
+        let mut written: Vec<(Map<String, Value>, String)> = Vec::new();
+        for card in before
+            .schemas
+            .iter()
+            .filter(|c| c.kind == "entity" || c.kind == "value")
+        {
+            let mut held = Vec::new();
+            of_enum(&card.fields, id, &mut held);
+            // A default or a fixed value that holds the enum's values inside it (an object, a shape it
+            // embeds): renamed as a data card's value of that shape is.
+            let mut inside: Vec<(&str, &str, Value)> = Vec::new();
+            for field in card
+                .fields
+                .iter()
+                .filter(|f| !held.contains(&f.id.as_str()))
+            {
+                for (key, given) in [
+                    ("default", &field.default_value),
+                    ("const", &field.const_value),
+                ] {
+                    let Some(given) = given.as_ref().filter(|v| v.is_object() || v.is_array())
+                    else {
+                        continue;
+                    };
+                    let mut wrapped =
+                        Value::Object(Map::from_iter([(field.name.clone(), given.clone())]));
+                    let mut found = false;
+                    super::instances::enum_values_mut(
+                        &project,
+                        card,
+                        &mut wrapped,
+                        id,
+                        &mut |_, value| {
+                            if value.as_str() == Some(old) {
+                                *value = Value::from(now);
+                                found = true;
+                            }
+                        },
+                    );
+                    if found {
+                        inside.push((&field.id, key, wrapped[&field.name].take()));
+                    }
+                }
+            }
+            if held.is_empty() && inside.is_empty() {
+                continue;
+            }
+            // The fields a discriminator or a `when` is read by: those at the top whose values are the
+            // enum's.
+            let by: Vec<&str> = card
+                .fields
+                .iter()
+                .filter(|f| held.contains(&f.id.as_str()))
+                .map(|f| f.name.as_str())
+                .collect();
+            let variants = card
+                .discriminator
+                .as_deref()
+                .is_some_and(|d| by.contains(&d));
+            let Some(mut doc) = docs.remove(&card.id) else {
+                continue;
+            };
+            let mut any = rows(
+                doc.get_mut("rows").and_then(|r| r.get_mut("fields")),
+                &held,
+                variants,
+                old,
+                now,
+            );
+            for (field, key, value) in inside {
+                let row = doc
+                    .get_mut("rows")
+                    .and_then(|r| r.get_mut("fields"))
+                    .and_then(Value::as_array_mut)
+                    .and_then(|list| {
+                        list.iter_mut()
+                            .find(|r| r.get("id").and_then(Value::as_str) == Some(field))
+                    })
+                    .and_then(|r| r.get_mut("fields"))
+                    .and_then(Value::as_object_mut);
+                if let Some(row) = row {
+                    row.insert(key.to_string(), value);
+                    any = true;
+                }
+            }
+            for line in doc
+                .get_mut("connections")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                let Some(when) = line.get_mut("fields").and_then(|f| f.get_mut("when")) else {
+                    continue;
+                };
+                if when
+                    .get("field")
+                    .and_then(Value::as_str)
+                    .is_some_and(|f| by.contains(&f))
+                {
+                    any |= renamed(when.get_mut("equals"), old, now);
+                }
+            }
+            if any {
+                written.push((doc, project.full(card)));
+            }
+        }
+        written
+    };
+    let full = {
+        let seen = Seen::in_tx(tx, scope)?;
+        let project = seen.project();
+        project
+            .card(id)
+            .map(|c| crate::pathtext::member(&project.full(c), now))
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for (doc, card) in written {
+        put_checked(tx, scope, &doc)?;
+        let card_id = doc["id"].as_str().unwrap_or_default().to_string();
+        tx.line(
+            &scope.project,
+            &scope.tree,
+            "schema.update",
+            "schema",
+            Some(&card_id),
+            keyed!(
+                "enumValues.line.namesFollowed",
+                card = card.clone(),
+                value = full.clone()
+            ),
+        )?;
+        out.push(card);
     }
     Ok(out)
 }
@@ -334,18 +538,18 @@ fn faces_renamed(tx: &mut Tx, scope: &Scope, id: &str, old: &str, now: &str) -> 
     Ok(())
 }
 
-/// The data cards' values that hold the value `old` of the enum `id`, written `now`: the full paths
-/// of those written.
+/// The data cards' values that hold the value `old` of the enum `id`, written `now`, found as the
+/// project was `before` the value was renamed: the full paths of those written.
 fn data_renamed(
     tx: &mut Tx,
     scope: &Scope,
+    before: &crate::model::Detail,
     id: &str,
     old: &str,
     now: &str,
 ) -> Result<Vec<String>, String> {
     let (written, full) = {
-        let seen = Seen::in_tx(tx, scope)?;
-        let project = seen.project();
+        let project = crate::export::Project::new(before);
         let full = project
             .card(id)
             .map(|c| crate::pathtext::member(&project.full(c), now))

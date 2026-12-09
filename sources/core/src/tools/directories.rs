@@ -279,7 +279,7 @@ pub(crate) fn bind(
 /// The folder each working directory is on this machine, by its id.
 pub(crate) fn folders(conn: &Connection, project: &str) -> Result<HashMap<String, String>, String> {
     let mut stmt = conn
-        .prepare("SELECT dir_id, folder FROM export_dir_folders WHERE project_id = ?")
+        .prepare_cached("SELECT dir_id, folder FROM export_dir_folders WHERE project_id = ?")
         .map_err(db)?;
     stmt.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(db)?

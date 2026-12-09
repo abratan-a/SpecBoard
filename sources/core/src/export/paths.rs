@@ -192,12 +192,11 @@ pub fn walk<'a>(head: &'a Card, written: &[String], project: &Project<'a>) -> Op
         legs.last_mut().unwrap().push(name.clone());
         place = Place::Field(next);
         // A reference is a step of its own: the rest of the path lives over there.
+        // A union goes on in its first member that has the next name.
         if index < names.len() - 1
             && next.is_ref()
-            && let Some(target) = next
-                .ref_schema_id
-                .as_deref()
-                .and_then(|id| project.card(id))
+            && let Some(target) =
+                crate::tools::instances::member_named(project, next, &names[index + 1])
         {
             legs.push(Vec::new());
             list = &target.fields;
@@ -335,7 +334,7 @@ fn data_value(project: &Project, card: &Card, names: &[String]) -> Result<String
     let upto = |i: usize| format!("{full}.{}", names[..=i].join("."));
     if !names.is_empty()
         && let Some(shape) = instances::shape(project, card)
-        && instances::field_at(project, shape, names).is_err()
+        && instances::field_at(project, shape, names, card.instance_data()).is_err()
     {
         return Err(text!(
             "export.insert.notInShape",

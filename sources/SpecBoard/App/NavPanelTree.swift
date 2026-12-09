@@ -115,6 +115,8 @@ enum NavPanelTree {
         var query = ""
         /// The open branch's marks, what `diff:` reads; none on main, where there is nothing to compare.
         var marks: BranchMarks?
+        /// What the core found of the words `text:` names (`AppModel.textHits`); nil while it is not read.
+        var texts: TextHits?
 
         /// What of a branch's difference `diff:` asks for.
         enum DiffPart: String, CaseIterable {
@@ -127,21 +129,48 @@ enum NavPanelTree {
             var kinds: [String] = []
             var tags: [String] = []
             var words: [String] = []
+            /// The words `text:` names: in what the cards hold, as the core finds them.
+            var texts: [String] = []
             /// Nil when `diff:` is not written; empty when only what it does not know is.
             var diff: Set<DiffPart>?
 
-            var isEmpty: Bool { kinds.isEmpty && tags.isEmpty && words.isEmpty && diff == nil }
+            var isEmpty: Bool { kinds.isEmpty && tags.isEmpty && words.isEmpty && texts.isEmpty && diff == nil }
         }
 
         static let kindWord = "kind:"
         static let tagWord = "tag:"
         static let diffWord = "diff:"
+        static let textWord = "text:"
+
+        /// The box's words, apart where spaces are — but a `text:"…"`, which holds its spaces to its closing quote
+        /// (to the end when it has none).
+        static func tokens(_ query: String) -> [String] {
+            var out: [String] = []
+            var rest = Substring(query)
+            while true {
+                rest = rest.drop(while: \.isWhitespace)
+                guard !rest.isEmpty else { return out }
+                let quoted = textWord + "\""
+                if rest.lowercased().hasPrefix(quoted) {
+                    let inside = rest.dropFirst(quoted.count)
+                    let end = inside.firstIndex(of: "\"") ?? inside.endIndex
+                    out.append(textWord + inside[..<end])
+                    rest = end == inside.endIndex ? inside[end...] : inside[inside.index(after: end)...]
+                } else {
+                    let end = rest.firstIndex(where: \.isWhitespace) ?? rest.endIndex
+                    out.append(String(rest[..<end]))
+                    rest = rest[end...]
+                }
+            }
+        }
 
         static func asked(_ query: String) -> Asked {
             var out = Asked()
-            for token in query.split(whereSeparator: \.isWhitespace).map(String.init) {
+            for token in tokens(query) {
                 let lower = token.lowercased()
-                if lower.hasPrefix(kindWord) {
+                if lower.hasPrefix(textWord) {
+                    if lower.count > textWord.count { out.texts.append(String(lower.dropFirst(textWord.count))) }
+                } else if lower.hasPrefix(kindWord) {
                     if lower.count > kindWord.count { out.kinds.append(String(lower.dropFirst(kindWord.count))) }
                 } else if lower.hasPrefix(tagWord) {
                     if lower.count > tagWord.count { out.tags.append(String(lower.dropFirst(tagWord.count))) }
@@ -173,9 +202,19 @@ enum NavPanelTree {
         }
 
         /// A card it finds: of a kind named, with a tag named, in the part of the difference asked for,
-        /// every word in its name, label or tags.
+        /// every word in its name, label or tags, every word of `text:` in what it holds.
         func matches(_ schema: SchemaNode, tags: Set<String>) -> Bool {
-            inDiff(schema.id) && matchesRemoved(schema, tags: tags)
+            inDiff(schema.id) && matchesRemoved(schema, tags: tags) && inTexts(schema.id)
+        }
+
+        /// Whether the core found every word `text:` names in a card or a node — none while it has not been
+        /// read; anything when `text:` names none. While other words are read, what the result shown found of
+        /// its own words.
+        func inTexts(_ id: String) -> Bool {
+            guard !asked.texts.isEmpty else { return true }
+            guard let texts else { return false }
+            let words = asked.texts.allSatisfy { texts.found[$0] != nil } ? asked.texts : texts.words
+            return words.allSatisfy { texts.found[$0]?.contains(id) == true }
         }
 
         /// A card the open branch removed it finds: as any card, its part of the difference aside.
@@ -209,7 +248,8 @@ enum NavPanelTree {
         /// asked, as the card is; one that leads nowhere, by its name alone.
         func matches(_ ghost: CardGhost, leadingTo card: SchemaNode?, tags: Set<String>) -> Bool {
             let asked = self.asked
-            guard inDiff(ghost.id) else { return false }
+            // The core finds a ghost by its name alone, which the words do here.
+            guard inDiff(ghost.id), asked.texts.isEmpty else { return false }
             if let card {
                 guard Self.kindAndTag(card, asked, tags) else { return false }
             } else if !asked.kinds.isEmpty || !asked.tags.isEmpty {
@@ -251,18 +291,20 @@ enum NavPanelTree {
             guard asked.tags.isEmpty, inDiff(node.id) else { return false }
             let ownKind = asked.kinds.contains(node.kind.lowercased())
             if !asked.kinds.isEmpty, !ownKind, !asked.kinds.contains(SchemaKind.flow.rawValue) { return false }
-            guard ownKind || !asked.words.isEmpty || asked.diff != nil else { return false }
+            guard ownKind || !asked.words.isEmpty || !asked.texts.isEmpty || asked.diff != nil else { return false }
             return asked.words.allSatisfy { node.name.lowercased().contains($0) || node.label.lowercased().contains($0) }
+                && inTexts(node.id)
         }
 
         /// What the box would read with `token` put in: in place of the last word when that is
-        /// the start of it (`kind:fl` → `kind:flow`), else after what is there.
+        /// the start of it (`kind:fl` → `kind:flow`), else after what is there. `text:` is left for its word to
+        /// be written right after it.
         static func putting(_ token: String, into query: String) -> String {
             var words = query.split(whereSeparator: \.isWhitespace).map(String.init)
             if let last = words.last, !query.hasSuffix(" "), token.lowercased().hasPrefix(last.lowercased()) {
                 words.removeLast()
             }
-            return (words + [token]).joined(separator: " ") + " "
+            return (words + [token]).joined(separator: " ") + (token == textWord ? "" : " ")
         }
     }
 
@@ -272,6 +314,8 @@ enum NavPanelTree {
         var token: String
         var count: Int
         var help: String
+        /// Whether its count is said: not for what finds by words yet to be written.
+        var counted = true
         var id: String { token }
     }
 
@@ -318,6 +362,16 @@ enum NavPanelTree {
         return (kinds, tags)
     }
 
+    /// What the search box offers of `text:`: itself, with no count — what it finds is read as its word is
+    /// written. Not while a kind, a tag, the difference or a word of `text:` is being written.
+    static func textSuggestions(query: String) -> [Suggestion] {
+        let last = query.hasSuffix(" ") ? "" : (query.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? "")
+        let lower = last.lowercased()
+        if [Filter.kindWord, Filter.tagWord, Filter.diffWord].contains(where: lower.hasPrefix) { return [] }
+        if lower.hasPrefix(Filter.textWord), lower.count > Filter.textWord.count { return [] }
+        return [Suggestion(token: Filter.textWord, count: 0, help: L10n[.Nav.suggestText], counted: false)]
+    }
+
     /// What the search box offers of the open branch's difference: `diff:` and each part of it, with how
     /// many cards each finds — those the word being written starts (`diff:m`) when it starts with `diff:`.
     /// None on main, and none while a kind or a tag is being written.
@@ -353,7 +407,8 @@ enum NavPanelTree {
         // What the open branch removed: not under a filter, but for `diff:` that asks for it, what it finds.
         let gone: BranchMarks.Gone = {
             guard filtering else { return gone }
-            guard filter.showsRemoved else { return BranchMarks.Gone() }
+            // What the branch removed is not in the tree the core searches for `text:`.
+            guard filter.showsRemoved, filter.asked.texts.isEmpty else { return BranchMarks.Gone() }
             var found = gone
             found.cards = gone.cards.filter { filter.matchesRemoved($0, tags: tags) }
             found.ghosts = filter.asked.kinds.isEmpty && filter.asked.tags.isEmpty
@@ -372,22 +427,27 @@ enum NavPanelTree {
         func byPlace(_ card: SchemaNode) -> (Int, String) { (card.sortOrder, card.name) }
         // The nodes a filter finds by their names, and the cards it finds, with the containers
         // they are in: a card inside one is listed under it.
-        let foundNodes = Set(detail.inner.filter(filter.matches).map(\.id))
-        var foundCards = Set(detail.schemas.filter { filter.matches($0, tags: tags) }.map(\.id))
-            .union(detail.inner.filter { foundNodes.contains($0.id) }.map(\.container))
-            // A container holding what the branch removed, where that is shown.
-            .union(gone.nodes.map(\.container))
-            .union(gone.cards.compactMap(\.container))
-        for id in foundCards {
-            var at = directory.schema(id: id)?.container
-            while let up = at, foundCards.insert(up).inserted { at = directory.schema(id: up)?.container }
+        // Read only under a filter: without one, every card is listed and none is looked at for it.
+        let foundNodes = filtering ? Set(detail.inner.filter(filter.matches).map(\.id)) : []
+        var foundCards: Set<String> = []
+        if filtering {
+            foundCards = Set(detail.schemas.filter { filter.matches($0, tags: tags) }.map(\.id))
+                .union(detail.inner.filter { foundNodes.contains($0.id) }.map(\.container))
+                // A container holding what the branch removed, where that is shown.
+                .union(gone.nodes.map(\.container))
+                .union(gone.cards.compactMap(\.container))
+            for id in foundCards {
+                var at = directory.schema(id: id)?.container
+                while let up = at, foundCards.insert(up).inserted { at = directory.schema(id: up)?.container }
+            }
         }
         // The files found by the names of their functions and types, among those read so far: each
         // symbol found, and what it is in.
         let foundSymbols = filtering ? Self.symbolsFound(filter.asked, outlines: outlines, in: directory) : [:]
         foundCards.formUnion(foundSymbols.keys)
-        let found = foundCards
+        let found = filtering ? foundCards
             .union(detail.ghosts.filter { filter.matches($0, leadingTo: directory.reached($0), tags: tags) }.map(\.id))
+            : []
         var keep: Set<String> = []
         if filtering {
             // The sections what was found is in; under `diff:`, the sections the branch made or changed and
@@ -518,7 +578,8 @@ enum NavPanelTree {
     /// far: by file, each found and what it is in. None while it asks a kind or a tag — those are cards'.
     static func symbolsFound(_ asked: Filter.Asked, outlines: [String: FileOutline],
                              in directory: SchemaDirectory) -> [String: Set<String>] {
-        guard asked.kinds.isEmpty, asked.tags.isEmpty, !asked.words.isEmpty else { return [:] }
+        // Nor while it asks `text:`: what a file holds is not searched.
+        guard asked.kinds.isEmpty, asked.tags.isEmpty, asked.texts.isEmpty, !asked.words.isEmpty else { return [:] }
         var out: [String: Set<String>] = [:]
         for (id, outline) in outlines where directory.schema(id: id) != nil {
             var hit: Set<String> = []
@@ -1231,6 +1292,8 @@ struct NavPanelTreeView: View {
     var model: AppModel
     var drawn: Set<String>
     var onProjects: () -> Void
+    /// What the search box holds as it appears.
+    var startQuery = ""
 
     @State private var expanded: Set<String> = []
     /// The row being dragged (`NavPanelTree.drop`), from when it is picked up to its drop.
@@ -1304,7 +1367,11 @@ struct NavPanelTreeView: View {
             // The files whose rows are open: their functions and types, read as they open.
             let _ = model.askOutlines(NavPanelTree.openFiles(expanded))
             let marksShown = model.shownMarks
-            let _ = memo.update(detail, expanded: expanded, filter: filter, marks: marksShown, inputs: faceInputs(detail))
+            // What the core found of `text:`'s words: asked once the keys stop, the last found shown meanwhile.
+            let texts = model.textHits(filter.asked.texts)
+            let shownFilter = { var shown = filter; shown.texts = texts.hits; return shown }()
+            let _ = memo.update(detail, expanded: expanded, filter: shownFilter, marks: marksShown,
+                                inputs: faceInputs(detail, excerpts: filter.asked.texts.isEmpty ? [:] : texts.hits?.excerpts ?? [:]))
             let _ = hands.tree = self
             let _ = hands.sticky = sticky
             let rows = memo.rows
@@ -1323,7 +1390,7 @@ struct NavPanelTreeView: View {
                            onRename: { ask(.renameBranch($0.id), $0.name) },
                            onDelete: { deleting = $0 })
                 Divider()
-                controls(detail)
+                controls(detail, searchingText: texts.searching)
                 Divider()
                 ScrollViewReader { scroll in
                     List(rows) { row in
@@ -1370,7 +1437,10 @@ struct NavPanelTreeView: View {
                     }
                 }
             }
-            .onAppear { load(detail) }
+            .onAppear {
+                load(detail)
+                if !startQuery.isEmpty { filter.query = startQuery }
+            }
             // The rows let go of the panel they reached it through.
             .onDisappear { hands.tree = nil }
             // Another project: its tree starts folded, the way a folder does.
@@ -1435,7 +1505,7 @@ struct NavPanelTreeView: View {
         .padding(.vertical, 7)
     }
 
-    private func controls(_ detail: ProjectDetail) -> some View {
+    private func controls(_ detail: ProjectDetail, searchingText: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").font(.app(10)).foregroundStyle(.secondary)
@@ -1457,6 +1527,10 @@ struct NavPanelTreeView: View {
             // `diff:` on main: nothing to compare, said rather than an empty tree.
             if filter.asked.diff != nil, model.openBranch == nil || model.isBoardOpen {
                 Text(L10n[.Nav.searchDiffOnBranch]).font(.app(10)).foregroundStyle(.secondary)
+            }
+            // `text:` asked of the core: said while it is read, the tree showing what was found before.
+            if searchingText {
+                Text(L10n[.Nav.searchSearchingText]).font(.app(10)).foregroundStyle(.secondary)
             }
             if searching || overSuggestions {
                 suggestions(detail)
@@ -1499,7 +1573,14 @@ struct NavPanelTreeView: View {
         let offered = NavPanelTree.suggestions(detail, query: filter.query)
         let branchOpen = model.openBranch != nil && !model.isBoardOpen
         let diffs = NavPanelTree.diffSuggestions(branchOpen ? model.branchMarks : nil, query: filter.query)
+        let texts = NavPanelTree.textSuggestions(query: filter.query)
         VStack(alignment: .leading, spacing: 5) {
+            if !texts.isEmpty {
+                Text(L10n[.Nav.searchText]).font(.app(9.5, weight: .semibold)).foregroundStyle(.secondary)
+                FlowRow(spacing: 5, lineSpacing: 4) {
+                    ForEach(texts) { chip($0) }
+                }
+            }
             if !diffs.isEmpty {
                 Text(L10n[.Nav.searchDiff]).font(.app(9.5, weight: .semibold)).foregroundStyle(.secondary)
                 FlowRow(spacing: 5, lineSpacing: 4) {
@@ -1530,7 +1611,7 @@ struct NavPanelTreeView: View {
             filter.query = NavPanelTree.Filter.putting(offered.token, into: filter.query)
             searching = true
         } label: {
-            Text("\(offered.token) \(offered.count)")
+            Text(offered.counted ? "\(offered.token) \(offered.count)" : offered.token)
                 .font(.app(10))
                 .padding(.horizontal, 6).padding(.vertical, 1.5)
                 .overlay(RoundedRectangle(cornerRadius: 5)
@@ -1556,7 +1637,7 @@ struct NavPanelTreeView: View {
     }
 
     /// What the rows' faces are worked out from beside the project (`NavPanelTree.FaceInputs`).
-    private func faceInputs(_ detail: ProjectDetail) -> NavPanelTree.FaceInputs {
+    private func faceInputs(_ detail: ProjectDetail, excerpts: [String: NavPanelTree.Excerpt]) -> NavPanelTree.FaceInputs {
         let root = NavPanelTree.RootLook(
             title: model.isBoardOpen ? L10n[.Common.wordProjectBoard] : model.openTree.name,
             help: model.isBoardOpen ? L10n[.Nav.treeBoardOpen]
@@ -1567,7 +1648,7 @@ struct NavPanelTreeView: View {
             locked: !(model.openBranch != nil && !model.isBoardOpen) && (model.isLockedMainOpen || model.isLockedGroupOpen))
         return NavPanelTree.FaceInputs(root: root, query: filter.query, gone: model.branchMarks.gone,
                                        shownGone: model.shownMarks.gone, exportMarks: model.exportMarks,
-                                       outlines: model.outlines)
+                                       outlines: model.outlines, excerpts: excerpts)
     }
 
     /// What each row shows of what a person does — the row on screen, the card picked, a press waiting —

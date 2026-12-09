@@ -15,15 +15,22 @@ struct FormatDocEditor: View {
 
     @State private var folded: Set<String> = []
     /// Its rows being written (編集), rather than read as the document it is written out as
-    /// (表示). It opens to be read, as a freedoc does — but to its rows when one of them
-    /// is picked (from the navigation, a line, an agent), for that row to be there.
-    @State private var writing: Bool
+    /// (表示): the model's, which the find bar and the menu read. It opens to be read, as a freedoc does — but
+    /// to its rows when one of them is picked (from the navigation, a line, an agent), for that row to be
+    /// there: so from its first drawing (`opening`), told to the model as it appears.
+    private var writing: Bool { opening || model.writing == doc.id }
+    @State private var opening: Bool
 
     init(model: AppModel, doc: SchemaNode, editable: Bool) {
         self.model = model
         self.doc = doc
         self.editable = editable
-        _writing = State(initialValue: Self.opensToRows(model, doc))
+        _opening = State(initialValue: Self.opensToRows(model, doc))
+    }
+
+    private func write(_ on: Bool) {
+        opening = false
+        if on { model.writing = doc.id } else if model.writing == doc.id { model.writing = nil }
     }
 
     /// Whether it opens to its rows (編集): when one of them is picked.
@@ -36,7 +43,13 @@ struct FormatDocEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            if writing {
+            if let compared = model.compared(doc.id), let detail = model.detail {
+                // Compared with main, read only: each row added, changed or taken out marked where it stands.
+                CompareBand(model: model, card: doc)
+                ComparedDocument(model: model, compared: compared,
+                                 refs: NoteEditor.refs(doc, detail, model: model) { model.open(path: $0, from: $1) },
+                                 margins: Self.margins(28, outlined: doc.rows.contains { $0.kind == .item }))
+            } else if writing {
                 // Its rows on the left, and what they read as on the right, as a freedoc's text
                 // and its preview. The line to add rows by under both, the
                 // editor's whole width: half of a narrow editor would stack its buttons.
@@ -50,10 +63,12 @@ struct FormatDocEditor: View {
                 if editable { adding }
             } else {
                 reader(padding: 28)
+                    .overlay(alignment: .topTrailing) { FindBarView(model: model, card: doc.id) }
             }
         }
-        .onChange(of: doc.id) { writing = Self.opensToRows(model, doc) }
-        .onChange(of: model.selectedRow) { if Self.opensToRows(model, doc) { writing = true } }
+        .onAppear { if opening { write(true) } }
+        .onChange(of: doc.id) { write(Self.opensToRows(model, doc)) }
+        .onChange(of: model.selectedRow) { if Self.opensToRows(model, doc) { write(true) } }
     }
 
     /// The document as it reads: as it is written out, each row a block of its own — its path and its link
@@ -68,14 +83,16 @@ struct FormatDocEditor: View {
                 } else {
                     let margin = Self.margins(padding, outlined: doc.rows.contains { $0.kind == .item })
                     MarkdownView(text: Self.document(doc, in: detail), size: 13,
-                                 refs: NoteEditor.refs(doc, detail) { model.open(path: $0, from: $1) },
+                                 refs: NoteEditor.refs(doc, detail, model: model) { model.open(path: $0, from: $1) },
                                  rowMenu: { row, menu in
                                      FormatDocMenus.rowMenu(menu, row: PathText.names(row), in: doc, directory: detail.directory,
                                                             editable: editable) { names in
                                          model.selectRow(doc.id, .formatRow(PathText.joinNames(names)))
-                                         writing = true
+                                         write(true)
                                      }
-                                 })
+                                 },
+                                 find: writing ? nil : model.finds[doc.id],
+                                 found: { [model, id = doc.id] in model.found(id, word: $0, count: $1, current: $2) })
                         .padding(.leading, margin.leading).padding(.trailing, margin.trailing)
                         .padding(.vertical, padding * 0.7)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -167,7 +184,7 @@ struct FormatDocEditor: View {
         return CardBar(kind: .structdoc, name: doc.name, label: doc.label) {
             EmptyView()
         } tools: {
-            if !foldable.isEmpty && writing {
+            if !foldable.isEmpty && writing && !model.isComparing(doc.id) {
                 BarMenu(title: L10n[.Docs.structdocFoldMenu], systemImage: "rectangle.expand.vertical") {
                     Button { folded = [] } label: { Label(L10n[.Common.actionExpandAll], systemImage: "rectangle.expand.vertical") }
                         .disabled(folded.isEmpty)
@@ -178,12 +195,14 @@ struct FormatDocEditor: View {
                     Button(L10n[.Common.actionCollapseAll]) { folded = foldable }.disabled(folded == foldable)
                 }
             }
-            Picker("", selection: $writing) {
-                BarLabel(title: L10n[.Docs.modeView], systemImage: "eye").tag(false)
-                BarLabel(title: L10n[.Common.actionEdit], systemImage: "pencil").tag(true)
+            if !model.isComparing(doc.id) {
+                Picker("", selection: Binding(get: { writing }, set: { write($0) })) {
+                    BarLabel(title: L10n[.Docs.modeView], systemImage: "eye").tag(false)
+                    BarLabel(title: L10n[.Common.actionEdit], systemImage: "pencil").tag(true)
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                .help(L10n[.Docs.modeFormatHelp])
             }
-            .labelsHidden().pickerStyle(.segmented).fixedSize()
-            .help(L10n[.Docs.modeFormatHelp])
             CardTools(model: model, card: doc, editable: editable) { model.open(.card($0)) }
         }
         .font(.app(11))
@@ -504,7 +523,7 @@ struct FormatRowEditor: View {
 
     @ViewBuilder
     private func content(_ row: FormatRow, _ detail: ProjectDetail) -> some View {
-        let refs = NoteEditor.refs(note, detail) { model.open(path: $0, from: $1) }
+        let refs = NoteEditor.refs(note, detail, model: model) { model.open(path: $0, from: $1) }
         switch row.kind {
         case .item:
             block("heading") {
@@ -649,36 +668,36 @@ struct FormatRowEditor: View {
     }
 }
 
-/// A text row written with what it reads as under it, as it is typed: the
+/// A text row written with what it reads as under it, once typing stops: the
 /// Markdown, `[[…]]` and `{{…}}` as the document will show them.
 private struct TextRowEditor: View {
     var text: String
     var refs: MarkdownRefs
     var onCommit: (String) -> Void
-    @State private var live: String
+    @State private var live: DraftPreview
 
     init(text: String, refs: MarkdownRefs, onCommit: @escaping (String) -> Void) {
         self.text = text
         self.refs = refs
         self.onCommit = onCommit
-        _live = State(initialValue: text)
+        _live = State(initialValue: DraftPreview(text))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            CommitTextEditor(text: text, minHeight: 160, onDraft: { live = $0 }, onCommit: onCommit)
+            CommitTextEditor(text: text, minHeight: 160, onDraft: { live.type($0) }, onCommit: onCommit)
             Text(L10n[.Docs.wordPreview]).font(.app(10.5)).foregroundStyle(.tertiary)
             Group {
-                if live.isEmpty {
+                if live.text.isEmpty {
                     Text(L10n[.Docs.rowNothingYet]).font(.app(10.5)).foregroundStyle(.tertiary)
                 } else {
-                    MarkdownView(text: live, size: 12, refs: refs)
+                    MarkdownView(text: live.text, size: 12, refs: refs)
                 }
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 5).fill(Color.secondary.opacity(0.05)))
         }
-        .onChange(of: text) { _, updated in live = updated }
+        .onChange(of: text) { _, updated in live.show(updated) }
     }
 }

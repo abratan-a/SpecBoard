@@ -12,7 +12,7 @@ fn top_left(core: &Core, path: &str) -> Value {
     let (failed, text) = call(
         core,
         "card_read",
-        json!({"project": "見本", "target": path}),
+        json!({"project": "見本", "target": path, "value": {"include": ["at"]}}),
     );
     assert!(!failed, "{text}");
     serde_json::from_str::<Value>(&text).unwrap()["topLeft"].clone()

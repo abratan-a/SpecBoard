@@ -11,6 +11,7 @@
   "enumValues.line.added": "Added the value {name} to {full}",
   "enumValues.line.changed": "Changed the value {name} of {full}",
   "enumValues.line.dataFollowed": "Wrote the new name {value} over the old one in {count} values of {card}",
+  "enumValues.line.namesFollowed": "Wrote the new name {value} over the old one in the defaults, fixed values and discriminator values of {card}",
   "enumValues.line.removed": "Removed the value {name} from {full}",
   "enumValues.line.renamed": "Renamed the value {name} of {full} to {now}",
   "enumValues.warn.held": "The data at {paths} still has {name}: it is not changed, and the inspection lists it under cardProblems",

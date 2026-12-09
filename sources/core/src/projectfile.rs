@@ -1,4 +1,4 @@
-//! A project as one JSON file, in the form of version 35: the project's row, main's sections in tree order
+//! A project as one JSON file, in the form of version 37: the project's row, main's sections in tree order
 //! and its cards by section, order and name, the branches as the store keeps them, the
 //! board, the diagram's settings — with the cards in their kinds' form, and last every box
 //! on a diagram (`places`), how cards look (`looks`), the check's marks (`inspectionMarks`), the
@@ -6,7 +6,13 @@
 //! name (`images`).
 //! A file's change notes (`changelog`, a
 //! table nothing wrote, gone: `schema::NO_CHANGELOG`) are let go when it is read; no
-//! version is given for it. Version 35 has the built-in structured document as `structdoc` where a
+//! version is given for it. Version 37 has fields one of several shapes: two embedding lines or more from
+//! one field, or embedding lines that say for which value of the card's discriminator each is (`when`,
+//! `specboard://SpecBoard/Docs/Design:CardKinds`「形どうしの和」); an app of before refuses one of 37 as newer rather
+//! than refuse a second embedding line from a field as one too many. Version 36 has, on an entity's and a value's fields, a default, a range, a
+//! length and a count (`default`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`),
+//! and on an entity its indexes (`indexes`); a file of before has none, and an app of before refuses one of
+//! 36 as newer rather than as cards that do not fit its kinds. Version 35 has the built-in structured document as `structdoc` where a
 //! file of before has `formatdoc`; a project's own kind of card named `structdoc`, which a file of before
 //! may have, is named anew (`kind_move`, once the file is in the store). Version 34 has the pictures of the whiteboards' image cards (`images`: each
 //! once, by the sha256 of its contents, the contents in base64); a file of before has none, and an app of
@@ -60,7 +66,7 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
 pub const FORMAT: &str = "specboard/project";
-pub const VERSION: i64 = 35;
+pub const VERSION: i64 = 37;
 
 /// The form's name before a plan was called a project (versions 11 to 17), read still.
 pub const FORMAT_BEFORE: &str = "specboard/plan";
@@ -351,7 +357,7 @@ pub fn write(conn: &Connection, project_id: &str) -> Result<String, String> {
             out.insert("cards".into(), Value::Array(listed(own_cards)));
         }
         let mut stmt = conn
-            .prepare("SELECT card_id, print, path FROM branch_prints WHERE branch_id = ? ORDER BY card_id")
+            .prepare_cached("SELECT card_id, print, path FROM branch_prints WHERE branch_id = ? ORDER BY card_id")
             .map_err(sql)?;
         let prints: Vec<Value> = stmt
             .query_map([&id], |r| {
@@ -443,7 +449,7 @@ pub fn write(conn: &Connection, project_id: &str) -> Result<String, String> {
         }
     };
     let mut stmt = conn
-        .prepare("SELECT branch_id, view, item_kind, item, x, y, w, h, pinned, look FROM places WHERE project_id = ?")
+        .prepare_cached("SELECT branch_id, view, item_kind, item, x, y, w, h, pinned, look FROM places WHERE project_id = ?")
         .map_err(sql)?;
     type Place = (
         String,
@@ -501,7 +507,7 @@ pub fn write(conn: &Connection, project_id: &str) -> Result<String, String> {
         .collect();
     body.insert("places".into(), Value::Array(places));
     let mut stmt = conn
-        .prepare("SELECT branch_id, card_id, row_path, field, value FROM card_looks WHERE project_id = ? ORDER BY branch_id, card_id, row_path, field")
+        .prepare_cached("SELECT branch_id, card_id, row_path, field, value FROM card_looks WHERE project_id = ? ORDER BY branch_id, card_id, row_path, field")
         .map_err(sql)?;
     let looks: Vec<Value> = stmt
         .query_map([project_id], |r| {
@@ -529,7 +535,7 @@ pub fn write(conn: &Connection, project_id: &str) -> Result<String, String> {
         body.insert("looks".into(), Value::Array(looks));
     }
     let mut stmt = conn
-        .prepare("SELECT id, grp, print, reason, by, at FROM inspection_marks WHERE project_id = ? ORDER BY id")
+        .prepare_cached("SELECT id, grp, print, reason, by, at FROM inspection_marks WHERE project_id = ? ORDER BY id")
         .map_err(sql)?;
     let marks: Vec<Value> = stmt
         .query_map([project_id], |r| {
@@ -550,7 +556,7 @@ pub fn write(conn: &Connection, project_id: &str) -> Result<String, String> {
     }
     // What was recorded of the lines some tree holds: a line gone from every tree is let go.
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT m.line_id, m.file_id, m.symbol, m.digest, m.by, m.at FROM code_marks m \
              WHERE m.project_id = ?1 AND m.line_id IN (SELECT json_extract(l.value, '$.id') \
              FROM card_docs d, json_each(d.doc, '$.connections') l \
@@ -580,7 +586,7 @@ pub fn write(conn: &Connection, project_id: &str) -> Result<String, String> {
     // The pictures, every one the project holds: a card of the history or of a branch may name one no
     // card of main does.
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT hash, format, width, height, bytes, data FROM images WHERE project_id = ? ORDER BY hash",
         )
         .map_err(sql)?;

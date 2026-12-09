@@ -147,6 +147,8 @@ struct RootView: View {
             case takeInMain(String)
             case groupHead(String, count: Int)
             case link(String, path: String?, note: String?)
+            /// A card the branch changed: pressed, opened compared with main (`AppModel+Compare`).
+            case comparedLink(String, path: String, note: String?)
             case cardLink(SchemaNode)
             case plain(String)
             case tagGroup(TagGroup)
@@ -276,6 +278,8 @@ struct RootView: View {
             }
         case .link(let text, let path, let note):
             link(text, path, note: note)
+        case .comparedLink(let text, let path, let note):
+            link(text, path, note: note) { model.openCompared(path: path) }
         case .cardLink(let card):
             let path = detail.directory.full(card)
             link(path, path)
@@ -343,10 +347,11 @@ struct RootView: View {
 
     // MARK: - Going to what an entry is about
 
-    private func link(_ text: String, _ path: String?, note: String? = nil) -> some View {
+    /// `press`: what pressing it does, where not showing the card where it is drawn.
+    private func link(_ text: String, _ path: String?, note: String? = nil, press: (() -> Void)? = nil) -> some View {
         Button {
             // Shown where it is drawn; its editor opens on a press twice there.
-            if let path { model.show(path: path, from: nil) }
+            if let press { press() } else if let path { model.show(path: path, from: nil) }
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(text)
@@ -873,8 +878,8 @@ struct RootView: View {
         // Each path with the letter of what the branch did to it before it.
         if !diff.changed.isEmpty {
             list.group("changed", L10n[.Root.diffChangedCards], count: diff.changed.count, diff.changed.enumerated().map {
-                ("\($0.offset)", .marked(.changed, .link($0.element.path, path: $0.element.path,
-                                                         note: $0.element.changes.joined(separator: "\n"))))
+                ("\($0.offset)", .marked(.changed, .comparedLink($0.element.path, path: $0.element.path,
+                                                                 note: $0.element.changes.joined(separator: "\n"))))
             })
         }
         let lists: [(String, String, [String], ChangeMark, Bool)] = [

@@ -173,7 +173,21 @@ exec $cmd
         let home = self.home_of(name, build);
         let mut line = Line::open(agent_command(&self.root, &home, build, &["attach"]));
         line.send(&json!({"t": "hello", "client": "MacBook", "lang": "ja"}));
-        let ready = line.next_of("ready");
+        let ready = loop {
+            let said = line.next();
+            if said["t"] == "ready" {
+                break said;
+            }
+            if said["t"] == "failed" {
+                // The agent's log goes with the world: what it said, and whether another run
+                // still holds the agent's lock, go into the failure.
+                let log = std::fs::read_to_string(home.join("agent.log")).unwrap_or_default();
+                panic!(
+                    "起動しなかった: {said}\nロック: {}\nagent.log:\n{log}",
+                    lock_state(&home.join("agent.lock"))
+                );
+            }
+        };
         Agent {
             mcp_port: ready["mcp"]["port"].as_u64().unwrap() as u16,
             line,
@@ -236,6 +250,21 @@ exec $cmd
 }
 
 /// Waited for until `done` says so, for `seconds` at most.
+/// Whether the lock at `path` is held by another (a run of the agent that has not ended).
+fn lock_state(path: &Path) -> &'static str {
+    use std::os::unix::io::AsRawFd;
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) else {
+        return "ファイルが無い";
+    };
+    // SAFETY: flock on a file descriptor this function owns, let go of as it returns.
+    let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    if taken {
+        "空いている"
+    } else {
+        "ほかが持っている"
+    }
+}
+
 fn until(what: &str, seconds: u64, mut done: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(seconds);
     while !done() {
@@ -336,7 +365,9 @@ impl Agent {
         loop {
             let line = self.line.next();
             if line["t"] == "core" && line["id"] == id {
-                let answer: Value = serde_json::from_str(line["answer"].as_str().unwrap()).unwrap();
+                // Put in as the core wrote it, not as text.
+                let answer = &line["answer"];
+                assert!(answer.is_object(), "{line}");
                 assert!(answer.get("error").is_none(), "{request}: {answer}");
                 return answer["result"].clone();
             }
@@ -919,6 +950,32 @@ fn next_call(line: &mut Line) -> Value {
     }
 }
 
+/// The call a member the test speaks for is handed while `read` (the MCP call that makes it)
+/// runs. One answered before it is handed was answered without its owner: it fails at once with
+/// what it said, rather than waiting on the member until the hub lets it go for not answering
+/// pings.
+fn call_while<'s>(
+    line: &mut Line,
+    read: std::thread::ScopedJoinHandle<'s, (bool, Value)>,
+) -> (Value, std::thread::ScopedJoinHandle<'s, (bool, Value)>) {
+    loop {
+        if read.is_finished() {
+            let (refused, said) = read.join().unwrap();
+            panic!("オーナーに渡る前に答えた（refused: {refused}）: {said}");
+        }
+        let text = match line.lines.recv_timeout(Duration::from_millis(50)) {
+            Ok(text) => text,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => panic!("繋ぎが閉じた"),
+        };
+        let said: Value = serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("JSON でない行: {text:?}（{e}）"));
+        if said["t"] == "from" && said["body"]["k"] == "call" {
+            return (said, read);
+        }
+    }
+}
+
 #[test]
 fn a_call_is_answered_by_its_owner_alone() {
     let world = World::new();
@@ -952,7 +1009,7 @@ fn a_calls_number_is_not_one_an_earlier_run_of_the_agent_used() {
     let asked = |port: u16, server: &mut Line| -> Value {
         std::thread::scope(|scope| {
             let read = scope.spawn(|| mcp_at(port, &key, "card_list", json!({"project": "Shop"})));
-            let asked = next_call(server);
+            let (asked, read) = call_while(server, read);
             server.send(
                 &json!({"t": "to", "to": to, "re": asked["id"], "body": {"output": {"json": {}}}}),
             );
@@ -982,6 +1039,57 @@ fn a_calls_number_is_not_one_an_earlier_run_of_the_agent_used() {
         first["id"],
         second["id"]
     );
+}
+
+#[test]
+fn a_call_made_once_the_app_sees_the_link_up_is_handed_on() {
+    let world = World::new();
+    let (_hub, mac, mut server, key) = shop_of_a_spoken_owner(&world);
+    let (home, build, to) = (mac.home.clone(), mac.build.clone(), mac.id.clone());
+    drop(mac);
+    let stopped = agent_command(&world.root, &home, &build, &["stop"])
+        .output()
+        .unwrap();
+    assert_eq!(stopped.status.code(), Some(0));
+    // Started again with no way to the hub, so its link comes up only when the test says.
+    let (ssh, off) = (world.root.join("ssh"), world.root.join("ssh.off"));
+    std::fs::rename(&ssh, &off).unwrap();
+    let mut mac = world.agent("m");
+    until("Mac がハブに繋がらない", 30, || {
+        mac.hub()["link"]["is"] == "down"
+    });
+
+    // Another connection holds the Mac's core's writing a while (under the core's own wait for
+    // it, so the core's write goes through once it is let go): what the core is told of the link
+    // waits behind it.
+    let (let_go, told) = channel::<()>();
+    let db = home.join("data").join("specboard-core.db");
+    let (held, holding) = channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        held.send(()).unwrap();
+        let _ = told.recv_timeout(Duration::from_secs(3));
+        conn.execute_batch("ROLLBACK").unwrap();
+    });
+    holding.recv().unwrap();
+    std::fs::rename(&off, &ssh).unwrap();
+    until("アプリに接続が up と見える", 30, || {
+        mac.hub()["link"]["is"] == "up"
+    });
+
+    // Seen up, a call goes to its owner at once: the core was told before the app.
+    let port = mac.mcp_port;
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| mcp_at(port, &key, "card_list", json!({"project": "Shop"})));
+        let (asked, read) = call_while(&mut server, read);
+        server.send(&json!({"t": "to", "to": to, "re": asked["id"], "body": {"output": {"json": {"from": "owner"}}}}));
+        let (refused, said) = read.join().unwrap();
+        assert!(!refused, "{said}");
+        assert_eq!(said, json!({"from": "owner"}));
+    });
+    let _ = let_go.send(());
+    holder.join().unwrap();
 }
 
 #[test]

@@ -453,7 +453,7 @@ fn a_values_description_goes_with_the_project_file() {
             .unwrap()
             .to_string();
     let file: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(file["version"], 35);
+    assert_eq!(file["version"], 37);
     assert!(text.contains("代金を受け取った"));
     let again = Core::create(common::place("described-again.sqlite")).unwrap();
     let read = common::op(&again, json!({"op": "project_file_read", "text": text}));
@@ -501,5 +501,186 @@ fn a_value_renamed_in_a_branch_is_one_row_renamed() {
     assert!(
         conflicts[0]["source"].to_string().contains("dispatched"),
         "{preview}"
+    );
+}
+
+#[test]
+fn a_value_renamed_takes_the_whens_variants_defaults_and_consts_that_name_it() {
+    let core = with_orders();
+    ok(
+        &core,
+        "card_create",
+        json!({"target": "Schemas:NoticeKind", "value": {"kind": "enum",
+            "values": [{"name": "started"}, {"name": "finished"}, {"name": "info"}]}}),
+    );
+    for (name, field) in [("Started", "at"), ("Finished", "code")] {
+        ok(
+            &core,
+            "card_create",
+            json!({"target": format!("Schemas:{name}"), "value": {"kind": "value", "fields": [
+                {"name": field, "type": "string"}]}}),
+        );
+    }
+    ok(
+        &core,
+        "card_create",
+        json!({"target": "Schemas:Notice", "value": {"kind": "entity", "discriminator": "kind",
+            "fields": [{"name": "kind", "type": "string"}, {"name": "content", "type": "string"},
+                {"name": "note", "type": "string", "variants": ["started"]}],
+            "connections": [
+                {"line": "embed", "from": "kind", "to": "Schemas:NoticeKind"},
+                {"line": "embed", "from": "content", "to": "Schemas:Started",
+                    "fields": {"when": {"field": "kind", "equals": "started"}}},
+                {"line": "embed", "from": "content", "to": "Schemas:Finished",
+                    "fields": {"when": {"field": "kind", "equals": "finished"}}}]}}),
+    );
+    ok(
+        &core,
+        "card_create",
+        json!({"target": "Schemas:Alert", "value": {"kind": "entity",
+            "fields": [{"name": "level", "type": "string", "default": "info"},
+                {"name": "fixed", "type": "string", "const": "info"}],
+            "connections": [
+                {"line": "embed", "from": "level", "to": "Schemas:NoticeKind"},
+                {"line": "embed", "from": "fixed", "to": "Schemas:NoticeKind"}]}}),
+    );
+    ok(
+        &core,
+        "card_create",
+        json!({"target": "Data:n1", "value": {"kind": "instance", "of": "Schemas:Notice",
+            "data": {"kind": "started", "content": {"at": "now"}, "note": "n"}}}),
+    );
+
+    let begun = ok(
+        &core,
+        "card_update",
+        json!({"target": "Schemas:NoticeKind.started", "value": {"name": "begun"}}),
+    );
+    let noticed = ok(
+        &core,
+        "card_update",
+        json!({"target": "Schemas:NoticeKind.info", "value": {"name": "notice"}}),
+    );
+
+    let notice = ok(&core, "card_read", json!({"target": "Schemas:Notice"}));
+    let whens: Vec<&Value> = notice["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["from"] == "content")
+        .map(|l| &l["fields"]["when"]["equals"])
+        .collect();
+    assert_eq!(whens, [&json!("begun"), &json!("finished")], "{notice}");
+    let note = notice["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "note")
+        .unwrap();
+    assert_eq!(note["variants"], json!(["begun"]), "{notice}");
+    let alert = ok(&core, "card_read", json!({"target": "Schemas:Alert"}));
+    let fields = alert["fields"].as_array().unwrap();
+    assert_eq!(fields[0]["default"], "notice", "{alert}");
+    assert_eq!(fields[1]["const"], "notice", "{alert}");
+
+    let n1 = ok(&core, "card_read", json!({"target": "Data:n1"}));
+    assert_eq!(n1["data"]["kind"], "begun");
+    ok(
+        &core,
+        "card_update",
+        json!({"target": "Data:n1", "value": {"data": n1["data"].clone()}}),
+    );
+    let found = checked(&core, "main");
+    let ours: Vec<&Value> = found
+        .get("cardProblems")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|p| {
+            let at = p["at"].as_str().unwrap_or_default();
+            ["Notice", "Alert", "n1"].iter().any(|n| at.contains(n))
+        })
+        .collect();
+    assert!(ours.is_empty(), "{ours:?}");
+    assert_eq!(
+        begun["cardsRewritten"],
+        json!(["Schemas:Notice"]),
+        "{begun}"
+    );
+    assert_eq!(
+        noticed["cardsRewritten"],
+        json!(["Schemas:Alert"]),
+        "{noticed}"
+    );
+}
+
+#[test]
+fn a_value_renamed_takes_the_defaults_that_hold_it_inside_an_object() {
+    let core = with_orders();
+    ok(
+        &core,
+        "card_create",
+        json!({"target": "Schemas:Place", "value": {"kind": "enum",
+            "values": [{"name": "home"}, {"name": "office"}]}}),
+    );
+    ok(
+        &core,
+        "card_create",
+        json!({"target": "Schemas:Address", "value": {"kind": "value",
+            "fields": [{"name": "place", "type": "string"}, {"name": "zip", "type": "string"}],
+            "connections": [{"line": "embed", "from": "place", "to": "Schemas:Place"}]}}),
+    );
+    ok(
+        &core,
+        "card_create",
+        json!({"target": "Schemas:Contact", "value": {"kind": "entity",
+            "fields": [{"name": "address", "type": "string"}, {"name": "where", "type": "object"}],
+            "connections": [{"line": "embed", "from": "address", "to": "Schemas:Address"}]}}),
+    );
+    ok(
+        &core,
+        "card_create",
+        json!({"target": "Schemas:Contact.where.place", "value": {"type": "string"}}),
+    );
+    ok(
+        &core,
+        "card_update",
+        json!({"target": "Schemas:Contact", "value": {"connections": {"add": [
+            {"line": "embed", "from": "where.place", "to": "Schemas:Place"}]}}}),
+    );
+    for (field, default) in [
+        ("address", json!({"place": "home", "zip": "100"})),
+        ("where", json!({"place": "home"})),
+    ] {
+        ok(
+            &core,
+            "card_update",
+            json!({"target": format!("Schemas:Contact.{field}"), "value": {"default": default}}),
+        );
+    }
+    let renamed = ok(
+        &core,
+        "card_update",
+        json!({"target": "Schemas:Place.home", "value": {"name": "house"}}),
+    );
+    let contact = ok(&core, "card_read", json!({"target": "Schemas:Contact"}));
+    let fields = contact["fields"].as_array().unwrap();
+    let default = |name: &str| {
+        fields
+            .iter()
+            .find(|f| f["name"] == name)
+            .map(|f| f["default"].clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        default("address"),
+        json!({"place": "house", "zip": "100"}),
+        "{contact}"
+    );
+    assert_eq!(default("where"), json!({"place": "house"}), "{contact}");
+    assert_eq!(
+        renamed["cardsRewritten"],
+        json!(["Schemas:Contact"]),
+        "{renamed}"
     );
 }

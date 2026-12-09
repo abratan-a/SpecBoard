@@ -160,7 +160,11 @@ fn the_version_open_is_how_the_card_looks() {
         "card_update",
         json!({"target": "Docs:Changelog", "value": {"version": "v0_1"}}),
     );
-    let read = ok(&core, "card_read", json!({"target": "Docs:Changelog"}));
+    let read = ok(
+        &core,
+        "card_read",
+        json!({"target": "Docs:Changelog", "value": {"include": ["at"]}}),
+    );
     assert_eq!(read["version"], "v0_1");
     // No commit: it is how the card looks.
     assert_eq!(history(&core), before);
@@ -192,7 +196,11 @@ fn the_version_open_is_how_the_card_looks() {
         "card_update",
         json!({"target": "Docs:Changelog.v0_1", "value": {"name": "v0_1_0"}}),
     );
-    let read = ok(&core, "card_read", json!({"target": "Docs:Changelog"}));
+    let read = ok(
+        &core,
+        "card_read",
+        json!({"target": "Docs:Changelog", "value": {"include": ["at"]}}),
+    );
     assert_eq!(read["version"], "v0_1_0");
     let said = refused(
         &core,
@@ -205,7 +213,11 @@ fn the_version_open_is_how_the_card_looks() {
         "card_update",
         json!({"target": "Docs:Changelog", "value": {"version": null}}),
     );
-    let read = ok(&core, "card_read", json!({"target": "Docs:Changelog"}));
+    let read = ok(
+        &core,
+        "card_read",
+        json!({"target": "Docs:Changelog", "value": {"include": ["at"]}}),
+    );
     assert!(read.get("version").is_none(), "{read}");
     let said = refused(
         &core,

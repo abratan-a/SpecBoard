@@ -10,7 +10,10 @@ struct SpecEditor: View {
     /// Follow a `[[path]]` written in it, from the card's section.
     var onOpenPath: (String, String?) -> Void
 
-    @State private var writing: Bool
+    /// Written in place (「編集」) rather than read: the model's, which the find bar and the menu read — from its
+    /// first drawing when it is made so (`opening`), told to the model as it appears.
+    private var writing: Bool { opening || model.writing == doc.id }
+    @State private var opening: Bool
     @State private var deleting: String?
 
     init(model: AppModel, doc: SchemaNode, editable: Bool, writing: Bool = false,
@@ -19,15 +22,31 @@ struct SpecEditor: View {
         self.doc = doc
         self.editable = editable
         self.onOpenPath = onOpenPath
-        _writing = State(initialValue: writing)
+        _opening = State(initialValue: writing)
+    }
+
+    private func write(_ on: Bool) {
+        opening = false
+        if on { model.writing = doc.id } else if model.writing == doc.id { model.writing = nil }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            if writing { form } else { reading }
+            if let compared = model.compared(doc.id), let detail = model.detail {
+                // Compared with main, read only: its story and each scenario marked where it stands.
+                CompareBand(model: model, card: doc)
+                ComparedDocument(model: model, compared: compared,
+                                 refs: NoteEditor.refs(doc, detail, model: model, outside: model.isBoardOpen ? model.outsideDetail : nil,
+                                                       open: onOpenPath))
+            } else if writing {
+                form
+            } else {
+                reading.overlay(alignment: .topTrailing) { FindBarView(model: model, card: doc.id) }
+            }
         }
+        .onAppear { if opening { write(true) } }
         .confirmationDialog(L10n[.Common.actionDelete], isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button(L10n[.Common.actionDelete], role: .destructive) {
                 if let name = deleting { model.deleteScenario(doc.id, name) }
@@ -41,12 +60,14 @@ struct SpecEditor: View {
         CardBar(kind: doc.kind, name: doc.name, label: doc.label) {
             EmptyView()
         } tools: {
-            Picker("", selection: $writing) {
-                BarLabel(title: L10n[.Docs.modeView], systemImage: "eye").tag(false)
-                BarLabel(title: L10n[.Common.actionEdit], systemImage: "pencil").tag(true)
+            if !model.isComparing(doc.id) {
+                Picker("", selection: Binding(get: { writing }, set: { write($0) })) {
+                    BarLabel(title: L10n[.Docs.modeView], systemImage: "eye").tag(false)
+                    BarLabel(title: L10n[.Common.actionEdit], systemImage: "pencil").tag(true)
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                .disabled(!editable)
             }
-            .labelsHidden().pickerStyle(.segmented).fixedSize()
-            .disabled(!editable)
             CardTools(model: model, card: doc, editable: editable, writing: nil) {
                 model.open(.card($0))
             }
@@ -62,7 +83,8 @@ struct SpecEditor: View {
         if let detail = model.detail {
             ScrollView {
                 MarkdownView(text: SpecDocument.markdown(doc), size: 13,
-                             refs: NoteEditor.refs(doc, detail, outside: model.isBoardOpen ? model.outsideDetail : nil, open: onOpenPath))
+                             refs: NoteEditor.refs(doc, detail, model: model, outside: model.isBoardOpen ? model.outsideDetail : nil, open: onOpenPath),
+                             find: model.finds[doc.id], found: { [model, id = doc.id] in model.found(id, word: $0, count: $1, current: $2) })
                     .padding(.horizontal, 24).padding(.vertical, 16)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -132,6 +154,8 @@ private struct ScenarioBox: View {
                     .padding(.horizontal, 5).padding(.vertical, 1)
                     .overlay(RoundedRectangle(cornerRadius: 3).stroke(tests == 0 ? Color.orange : Color.teal, lineWidth: 1))
                 Menu {
+                    Button(L10n[.Common.actionRenameMenu]) { model.askScenarioRename(doc.id, scenario.name) }
+                    Divider()
                     Button(L10n[.Common.actionMoveUp]) { model.moveScenario(doc.id, scenario.name, by: -1) }
                         .disabled(index == 0)
                     Button(L10n[.Common.actionMoveDown]) { model.moveScenario(doc.id, scenario.name, by: 1) }

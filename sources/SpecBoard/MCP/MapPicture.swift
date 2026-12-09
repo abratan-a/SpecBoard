@@ -194,6 +194,10 @@ enum MapPicture {
             var read = Read(detail: detail, layout: try core.layout(project))
             // A container's card map: its groups.
             if request.map == .contentMap { read.positions = try core.sectionPositions(project, branch: tree) }
+            // A flow's map: its nodes marked as the window marks them.
+            if request.map == .flowDiagram, let tree, tree != Board.id {
+                read.marks = (try? core.branchMarks(project, branch: tree, kinds: detail.cardKinds)) ?? BranchMarks()
+            }
             guard request.map == .sectionMap || request.map == .connectionsMap else { return read }
             if tree == Board.id {
                 read.outside = try? core.readDetail(project, branch: nil).detail
@@ -340,7 +344,7 @@ enum MapPicture {
             if flow.diagramShape == "sequence" {
                 return try sequence(card: flow.id, in: detail, request, core)
             }
-            content = Content(detail: FlowCardMap.detail(flow, in: detail))
+            content = Content(detail: FlowCardMap.detail(flow, in: detail), marks: FlowCardMap.marks(flow, in: detail, read.marks))
         case .sequence:
             guard let section = request.section, detail.sections.contains(where: { $0.id == section }) else {
                 throw refused(.AppControl.pictureSectionGone, request)

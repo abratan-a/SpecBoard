@@ -142,8 +142,8 @@ final class RemoteHosts {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.closeOnQuit() }
         }
-        // The switch of this Mac's own agent is the app's, not a window's: thrown in one window,
-        // the others follow (each window has its own list).
+        // The switch of this Mac's own agent is the app's: thrown in another app of this Mac's (a build of
+        // another kind shares the settings), this one follows.
         switched = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil
         ) { [weak self] _ in
@@ -151,8 +151,8 @@ final class RemoteHosts {
         }
     }
 
-    /// This Mac's own agent taken up or let go of as the switch kept says, when another window
-    /// threw it: the way to it alone — its projects and its daemon are the thrower's to see to.
+    /// This Mac's own agent taken up or let go of as the switch kept says, when it was thrown elsewhere: the way
+    /// to it alone — its projects and its daemon are the thrower's to see to.
     private func followSwitch() {
         guard live, !Language.underTests else { return }
         let kept = UserDefaults.standard.string(forKey: Self.localKey).flatMap(UUID.init(uuidString:))
@@ -743,7 +743,11 @@ final class RemoteHosts {
             let ssh = host.ssh
             queue.async { [weak self] in
                 let alive = HostProbe.liveness(ssh)
-                Task { @MainActor in self?.state[host.id]?.alive = alive }
+                // Set only when it changed: a window that watches the hosts is not drawn again every 1.5 seconds.
+                Task { @MainActor in
+                    guard let self, let was = self.state[host.id]?.alive, was != alive else { return }
+                    self.state[host.id]?.alive = alive
+                }
             }
         }
     }

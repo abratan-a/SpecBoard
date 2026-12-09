@@ -15,9 +15,12 @@ import Foundation
 /// against the tool's schema, the value against its op's form. It is asked on
 /// the thread the MCP request is answered on, and everything here touches the window, so it
 /// runs on main — which never waits on that thread, so there is nothing to deadlock against.
-nonisolated final class AppControl: CoreApp, @unchecked Sendable {
+nonisolated final class AppControl: WindowedApp, @unchecked Sendable {
 
+    /// The window answering, when one is given (`init(model:)`); else the app's window the call names
+    /// (`init(shared:)`).
     private weak var model: AppModel?
+    private weak var shared: AppShared?
     /// Whose calls: this Mac's MCP (nil), or the agent's on that host, handed back to this app
     /// for its window.
     private let place: UUID?
@@ -31,6 +34,14 @@ nonisolated final class AppControl: CoreApp, @unchecked Sendable {
         self.core = core
     }
 
+    /// Answered by the app's window the call is for: the one an agent numbers (`appControl(arguments:caller:window:)`),
+    /// else the one `value.window` names, else the one in front.
+    init(shared: AppShared, place: UUID? = nil, core: CoreClient? = nil) {
+        self.shared = shared
+        self.place = place
+        self.core = core
+    }
+
     /// Whether this app takes `app_control` from the agents it is connected to (the settings'
     /// 「MCP」; on unless switched off). When off, it says no window of theirs (`windowsFor`).
     static let fromAgentsKey = "agent.appControl"
@@ -39,10 +50,19 @@ nonisolated final class AppControl: CoreApp, @unchecked Sendable {
     }
 
     /// This window as it is named: the Mac's name — as this app told the agent, for an agent's
-    /// call — and its number (one window, for now).
+    /// call — and its number (`AppModel.number`).
     @MainActor
     static func windowName(_ model: AppModel, _ place: UUID?) -> String {
-        "\(place.flatMap { model.core(at: $0)?.client } ?? RemoteHosts.macName):1"
+        "\(place.flatMap { model.core(at: $0)?.client } ?? RemoteHosts.macName):\(model.number)"
+    }
+
+    /// The app's windows a call of `place` could be for, named, the one in front first: those that show the
+    /// agent's projects, for an agent's; every one, for this Mac's.
+    @MainActor
+    static func windowNames(_ shared: AppShared, _ place: UUID?) -> [String] {
+        shared.frontWindows
+            .filter { place == nil || $0.shownToAgent(at: place!, front: false) != nil }
+            .map { windowName($0, place) }
     }
 
     /// A person asked whether MCP may do what it asked to (`AskCenter`): this Mac's core's question.
@@ -59,7 +79,12 @@ nonisolated final class AppControl: CoreApp, @unchecked Sendable {
     }
 
     func appControl(arguments: String, caller: String) -> String {
-        let model = self.model
+        appControl(arguments: arguments, caller: caller, window: nil)
+    }
+
+    /// `window`: the number of the window an agent chose (`app`'s `window`); nil for a call of this Mac's.
+    func appControl(arguments: String, caller: String, window: Int?) -> String {
+        let model = Pick(model: self.model, shared: shared, window: window)
         let place = self.place
         if place != nil, !Self.takesFromAgents {
             return Self.refusal(L10n.text(.AppControl.errorNotTaken, in: Self.language(place)))
@@ -100,24 +125,57 @@ nonisolated final class AppControl: CoreApp, @unchecked Sendable {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// The window a call is for: the one given, or of the app's windows the one the agent numbered — refused when
+    /// it is closed, saying those there are — else the one `value.window` names, else the one in front.
+    private struct Pick: @unchecked Sendable {
+        weak var model: AppModel?
+        weak var shared: AppShared?
+        var window: Int?
+
+        @MainActor
+        func resolve(_ place: UUID?, _ arguments: String) throws -> AppModel? {
+            if let model { return model }
+            guard let shared else { return nil }
+            if let window {
+                guard let found = shared.window(numbered: window) else {
+                    let client = place.flatMap { shared.agentCores[$0]?.client } ?? RemoteHosts.macName
+                    throw MCPError(.AppControl.errorNoSuchWindow("\(client):\(window)",
+                                                                 AppControl.windowNames(shared, place).joined(separator: " / ")))
+                }
+                return found
+            }
+            if case .object(let raw)? = OJSON.parse(arguments), case .object(let value)? = raw["value"],
+               case .string(let named)? = value["window"],
+               let found = shared.windows.first(where: {
+                   AppControl.windowName($0, place) == named.trimmingCharacters(in: .whitespaces)
+               }) {
+                return found
+            }
+            return shared.frontWindows.first
+        }
+    }
+
     /// The answer, when what WebKit draws cannot be waited for.
     @MainActor
-    private static func answer(_ model: AppModel?, _ place: UUID?, _ arguments: String, _ caller: String) -> String {
+    private static func answer(_ pick: Pick, _ place: UUID?, _ arguments: String, _ caller: String) -> String {
         said(Result {
-            let (window, given) = try Window.reading(model, place, arguments, caller)
+            let (window, given) = try Window.reading(pick.resolve(place, arguments), place, arguments, caller)
             return try MCPAccess.$inCall.withValue(true) { try window.run(given, pages: []) }
         })
     }
 
-    /// The answer; a picture of the window waits for the WebKit pages on it to say they are
-    /// drawn.
+    /// The answer; a picture of the window waits for the canvas's lines to have their ways, and for the
+    /// WebKit pages on it to say they are drawn.
     @MainActor
-    private static func answer(_ model: AppModel?, _ place: UUID?, _ arguments: String, _ caller: String) async -> String {
+    private static func answer(_ pick: Pick, _ place: UUID?, _ arguments: String, _ caller: String) async -> String {
         do {
-            let (window, given) = try Window.reading(model, place, arguments, caller)
+            let (window, given) = try Window.reading(pick.resolve(place, arguments), place, arguments, caller)
             var pages: [WindowCapture.Page] = []
+            if window.args.optionalString("op") == "capture" {
+                await WindowCapture.linesFound(on: window.model.canvasView)
+            }
             if window.args.optionalString("op") == "capture", try window.captureTarget() == .window,
-               let root = WindowCapture.contentView {
+               let root = WindowCapture.pictured(of: window.model.canvasView, else: window.model.nsWindow)?.contentView {
                 pages = await WindowCapture.pages(in: root)
             }
             return said(Result { try MCPAccess.$inCall.withValue(true) { try window.run(given, pages: pages) } })
@@ -240,7 +298,11 @@ private struct Window {
 
     func run(_ given: OrderedObject, pages: [WindowCapture.Page]) throws -> Answer {
         let op = try args.string("op")
-        if op == "windows" { return .json(.object(OrderedObject([("windows", .array(windows()))]))) }
+        if op == "windows" {
+            // Every window of the app the call could see, the one in front first.
+            let all = model.shared.frontWindows.flatMap { Window(model: $0, place: place, caller: caller, args: args).windows() }
+            return .json(.object(OrderedObject([("windows", .array(all))])))
+        }
         try aimedHere(given, op: op)
         switch op {
         case "state": return .json(.object(state(given)))
@@ -256,7 +318,7 @@ private struct Window {
     /// This window, as `op: windows` lists it: when it shows a project the call may read (of the
     /// agent's, for an agent's call).
     func windows() -> [OJSON] {
-        guard let detail = model.detail, !model.atHome,
+        guard let detail = model.detail, !model.atHome, place == nil || model.core?.place == place,
               visibleProjects().contains(where: { $0.id == detail.project.id }) else { return [] }
         var out = OrderedObject()
         out["window"] = .string(AppControl.windowName(model, place))
@@ -264,7 +326,7 @@ private struct Window {
             out[key] = value
             if key == "project" { out["branch"] = .string(model.openTree.name) }
         }
-        out["front"] = .bool(NSApp.isActive)
+        out["front"] = .bool(model.shared.isFront() && model.shared.frontWindows.first === model)
         return [.object(out)]
     }
 
@@ -274,12 +336,13 @@ private struct Window {
     /// more, may open the project `select` names.
     func aimedHere(_ given: OrderedObject, op: String) throws {
         let mine = AppControl.windowName(model, place)
-        if case .string(let named)? = given["window"], named != mine {
+        if case .string(let named)? = given["window"], named.trimmingCharacters(in: .whitespaces) != mine {
             throw MCPError(.AppControl.errorNoSuchWindow(named, mine))
         }
         let open = model.detail?.project
         if place != nil {
-            guard let open, visibleProjects().contains(where: { $0.id == open.id }) else {
+            // The project open kept at this place, not one of the same id kept elsewhere.
+            guard let open, model.core?.place == place, visibleProjects().contains(where: { $0.id == open.id }) else {
                 throw MCPError(.AppControl.errorKeyCantReadWindow)
             }
         }
@@ -790,7 +853,8 @@ private struct Window {
         guard WindowCapture.sizeRange.contains(maxSize) else {
             throw MCPError(.AppControl.errorMaxSizeRange(maxSize))
         }
-        let picture = try WindowCapture.capture(target, maxSize: maxSize, pages: pages)
+        let picture = try WindowCapture.capture(target, maxSize: maxSize, pages: pages, canvas: model.canvasView,
+                                                window: model.nsWindow)
         var note = OrderedObject()
         note["target"] = .string(target.rawValue)
         note["project"] = model.detail.map { OJSON.string($0.project.name) } ?? .null
@@ -811,7 +875,7 @@ private struct Window {
     // MARK: - The diagram's viewport
 
     private func onScreenCanvas() throws -> CardCanvasView {
-        guard let canvas = WindowCapture.canvas, canvas.window != nil,
+        guard let canvas = model.canvasView, canvas.window != nil,
               !canvas.isHiddenOrHasHiddenAncestor, canvas.bounds.width > 0 else {
             throw MCPError(.AppControl.errorNoRelationPanel)
         }

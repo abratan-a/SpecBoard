@@ -125,7 +125,7 @@ fn unknown_marks(conn: &Connection) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let mut stmt = conn
-        .prepare("SELECT name FROM _migrations WHERE name LIKE 'core\\_%' ESCAPE '\\'")
+        .prepare_cached("SELECT name FROM _migrations WHERE name LIKE 'core\\_%' ESCAPE '\\'")
         .map_err(sql)?;
     let names = stmt
         .query_map([], |r| r.get::<_, String>(0))
@@ -190,12 +190,18 @@ impl Store {
             .map_err(sql)?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(sql)?;
+        tune(&conn)?;
         if upgrade(&mut conn, path)? {
             // What the rows cut into pieces took is free inside the file: given back to the disk
             // once. A store that cannot be rewritten now (no room, another holder) opens as it is.
             let _ = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
         }
         crate::write::guard(&conn)?;
+        // A row's history found by the row (`write::history_around`, the review's marks), not by
+        // going over every commit after.
+        let _ = conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS commit_rows_row ON commit_rows(tbl, row_id, commit_id);",
+        );
         Ok(Store::of(conn))
     }
 
@@ -232,6 +238,7 @@ impl Store {
         .map_err(|e| text!("store.error.open", e))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(sql)?;
+        tune(&conn)?;
         conn.authorizer(Some(|context: rusqlite::hooks::AuthContext<'_>| {
             use rusqlite::hooks::{AuthAction, Authorization};
             let store = context.database_name != Some("temp");
@@ -264,6 +271,20 @@ impl Store {
         .map_err(sql)?;
         Ok(Store::of(conn))
     }
+}
+
+/// How a connection keeps what it read: more of the file kept in memory (16 MB), what a statement
+/// sorts aside kept in memory. The prepared statements kept for `prepare_cached` are more than
+/// rusqlite's 16. Each commit is still synced as it is made: a write the window or an AI was told
+/// is done stays done when the machine stops.
+fn tune(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "PRAGMA cache_size = -16384;
+         PRAGMA temp_store = MEMORY;",
+    )
+    .map_err(sql)?;
+    conn.set_prepared_statement_cache_capacity(128);
+    Ok(())
 }
 
 fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
@@ -325,7 +346,7 @@ fn named_projects(tx: &Connection) -> Result<(), String> {
         }
     }
     let tables: Vec<String> = tx
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .prepare_cached("SELECT name FROM sqlite_master WHERE type = 'table'")
         .map_err(sql)?
         .query_map([], |r| r.get(0))
         .map_err(sql)?
@@ -918,7 +939,7 @@ fn own_kinds_into_projects(conn: &Connection) -> Result<(), String> {
     }
     let kinds: Vec<(String, String, i64, String)> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT project_id, name, version, doc FROM card_kinds ORDER BY project_id, name",
             )
             .map_err(sql)?;
@@ -931,7 +952,7 @@ fn own_kinds_into_projects(conn: &Connection) -> Result<(), String> {
     for (project, name, version, doc) in kinds {
         let fields: Vec<Value> = if table_exists(conn, "card_fields")? {
             let mut stmt = conn
-                .prepare("SELECT parent, name, doc FROM card_fields WHERE project_id = ? AND kind = ? ORDER BY parent, sort_order, name")
+                .prepare_cached("SELECT parent, name, doc FROM card_fields WHERE project_id = ? AND kind = ? ORDER BY parent, sort_order, name")
                 .map_err(sql)?;
             stmt.query_map(params![project, name], |r| {
                 let (parent, name, doc): (String, String, String) =
@@ -1187,7 +1208,7 @@ impl<'c> Reader<'c> {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT id, {key}, removed, doc, base FROM {table} WHERE project_id = ? AND branch_id = ?"
+                "SELECT id, {key}, removed, doc FROM {table} WHERE project_id = ? AND branch_id = ?"
             ))
             .map_err(sql)?;
         let mut rows = stmt
@@ -1220,7 +1241,7 @@ impl<'c> Reader<'c> {
     ) -> Result<(), String> {
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, doc FROM branch_frozen WHERE project_id = ? AND branch_id = ? AND tbl = ?",
             )
             .map_err(sql)?;
@@ -1457,7 +1478,7 @@ impl<'c> Reader<'c> {
         );
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare_cached(
                 "SELECT view, item_kind, item, x, y, pinned, w, h FROM places WHERE project_id = ? AND branch_id = ?",
             )
             .map_err(sql)?;
@@ -1514,7 +1535,7 @@ impl<'c> Reader<'c> {
         }
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare_cached(
                 "SELECT card_id, field, value FROM card_looks WHERE project_id = ? AND branch_id = ? AND row_path = '' AND field IN ('view', 'standalone', 'version')",
             )
             .map_err(sql)?;

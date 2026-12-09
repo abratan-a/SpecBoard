@@ -425,7 +425,12 @@ fn what_the_merge_would_break_is_told_in_the_request() {
 
 /// Where main places Customer.
 fn customer_at(core: &Core) -> Value {
-    ok(core, "card_read", json!({"target": "Schemas:Customer"}))["topLeft"].clone()
+    ok(
+        core,
+        "card_read",
+        json!({"target": "Schemas:Customer", "value": {"include": ["at"]}}),
+    )["topLeft"]
+        .clone()
 }
 
 #[test]

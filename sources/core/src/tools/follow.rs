@@ -573,6 +573,7 @@ fn follow_doc(
     // A shape's face, its names as its fields are named now; and its rules, the fields they name.
     if let Some(card) = owner_old.filter(|c| c.kind == "entity" || c.kind == "value") {
         count += super::faces::followed(card, &mut doc, new_fields);
+        count += super::unions::discriminator_followed(card, &mut doc, new_fields);
         count += rules_followed(old, card, &mut doc, new_fields);
     }
     (count > 0).then_some((doc, count))
@@ -1237,31 +1238,7 @@ fn rules_followed(
         now: &std::collections::HashMap<String, String>,
     ) -> usize {
         let mut count = 0;
-        let mut one = |s: &mut String| {
-            let steps: Vec<String> = base
-                .iter()
-                .map(String::as_str)
-                .chain(s.split('.'))
-                .map(|name| crate::pathtext::quote(name).into_owned())
-                .collect();
-            // Only a name that leads to a field, each of its steps one: any other is left as written,
-            // for the inspection to say.
-            let Ok(walked) = walk(before, &steps, old, true) else {
-                return;
-            };
-            if !matches!(walked.place, Place::Field(_)) || walked.fields.len() != steps.len() {
-                return;
-            }
-            let next = walked.fields[base.len()..]
-                .iter()
-                .map(|f| now.get(&f.id).map_or(f.name.as_str(), String::as_str))
-                .collect::<Vec<_>>()
-                .join(".");
-            if next != *s {
-                *s = next;
-                count += 1;
-            }
-        };
+        let mut one = |s: &mut String| count += name_followed(s, old, before, base, now);
         for rule in rules.as_array_mut().into_iter().flatten() {
             let kind = rule["kind"].as_str().unwrap_or("").to_string();
             for key in crate::export::rule_field_params(&kind) {
@@ -1315,5 +1292,57 @@ fn rules_followed(
     if let Some(inner) = doc.pointer_mut("/rows/fields") {
         count += rows(inner, old, before, &before.fields, &[], now);
     }
+    // An entity's indexes name its fields as its rules do.
+    for index in doc
+        .pointer_mut("/fields/indexes")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        for name in index
+            .get_mut("fields")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Value::String(s) = name {
+                count += name_followed(s, old, before, &[], now);
+            }
+        }
+    }
     count
+}
+
+/// A field's name a shape writes (`a.b`, from where its names are looked for, `base`) as the field is
+/// named now: 1 when it changed. Only a name that leads to a field, each of its steps one, follows;
+/// any other is left as written, for the inspection to say.
+fn name_followed(
+    s: &mut String,
+    old: &Project,
+    before: &Card,
+    base: &[String],
+    now: &std::collections::HashMap<String, String>,
+) -> usize {
+    let steps: Vec<String> = base
+        .iter()
+        .map(String::as_str)
+        .chain(s.split('.'))
+        .map(|name| crate::pathtext::quote(name).into_owned())
+        .collect();
+    let Ok(walked) = walk(before, &steps, old, true) else {
+        return 0;
+    };
+    if !matches!(walked.place, Place::Field(_)) || walked.fields.len() != steps.len() {
+        return 0;
+    }
+    let next = walked.fields[base.len()..]
+        .iter()
+        .map(|f| now.get(&f.id).map_or(f.name.as_str(), String::as_str))
+        .collect::<Vec<_>>()
+        .join(".");
+    if next == *s {
+        return 0;
+    }
+    *s = next;
+    1
 }

@@ -220,24 +220,30 @@ extension CoreClient {
     /// sent and put on it, and the project worked out from it again without reading anything twice. What was
     /// held not fitting what the core sent, the whole is read again (`drifted`). On any thread.
     nonisolated func readDetail(_ project: String, branch: String?) throws -> DetailRead {
+        try asked(detailAsk(project, branch: branch))
+    }
+
+    /// `readDetail` as one request of a round (`Round`): asked from the reading held of the tree now.
+    nonisolated func detailAsk(_ project: String, branch: String?) -> Ask<DetailRead> {
         let tree = branch ?? ""
         let base = held.get(project, tree)
         var fields: [String: Any] = ["project": project, "branch": tree]
         if let since = base?.digest { fields["since"] = since }
-        let reply = try reply("project_detail", fields)
-        switch try Self.reading(reply) {
-        case .whole(let whole):
-            return DetailRead(detail: holding(whole, project, tree, bytes: reply.utf8.count))
-        case .delta(let delta):
-            if let base, let detail = putting(delta, on: base, project, tree, bytes: reply.utf8.count) {
-                return DetailRead(detail: detail)
+        return Ask("project_detail", fields) { [self] reply in
+            switch try Self.reading(reply) {
+            case .whole(let whole):
+                return DetailRead(detail: holding(whole, project, tree, bytes: reply.utf8.count))
+            case .delta(let delta):
+                if let base, let detail = putting(delta, on: base, project, tree, bytes: reply.utf8.count) {
+                    return DetailRead(detail: detail)
+                }
+                Self.log.notice("drift project_detail \(delta.from, privacy: .public) → \(delta.digest, privacy: .public)")
+                let again = try self.reply("project_detail", ["project": project, "branch": tree])
+                guard case .whole(let whole) = try Self.reading(again) else {
+                    throw Refusal.unreadable(again)
+                }
+                return DetailRead(detail: holding(whole, project, tree, bytes: again.utf8.count), drifted: true)
             }
-            Self.log.notice("drift project_detail \(delta.from, privacy: .public) → \(delta.digest, privacy: .public)")
-            let again = try self.reply("project_detail", ["project": project, "branch": tree])
-            guard case .whole(let whole) = try Self.reading(again) else {
-                throw Refusal.unreadable(again)
-            }
-            return DetailRead(detail: holding(whole, project, tree, bytes: again.utf8.count), drifted: true)
         }
     }
 

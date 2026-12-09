@@ -285,6 +285,7 @@ impl Mcp {
                         status,
                         &text_headers(),
                         message.as_bytes(),
+                        false,
                     ));
                     let _ = connection.shutdown(Shutdown::Both);
                     return;
@@ -297,7 +298,7 @@ impl Mcp {
                     body,
                 } => {
                     if connection
-                        .write_all(&response(status, &headers, body.as_bytes()))
+                        .write_all(&response(status, &headers, body.as_bytes(), incoming.known))
                         .is_err()
                     {
                         return;
@@ -370,30 +371,65 @@ impl Mcp {
         }
         let mut headers = request.headers.clone();
         headers.sort_keys();
-        let said = self.core.call(
-            &json!({"op": "mcp", "message": message, "headers": headers, "lang": ANSWERS_IN})
-                .to_string(),
-        );
-        let answer: Value = serde_json::from_str(&said).unwrap_or(Value::Null);
-        if let Some(error) = answer["error"].as_str() {
+        // The message as the client wrote it (it was read as JSON just now), not written again.
+        let written = if message.is_null() {
+            "null"
+        } else {
+            request.body.as_str()
+        };
+        let said = self.core.call(&format!(
+            "{{\"op\":\"mcp\",\"message\":{written},\"headers\":{},\"lang\":{}}}",
+            Value::Object(headers),
+            Value::from(ANSWERS_IN)
+        ));
+        // The reply's body is handed on as the core wrote it: not read into values and written
+        // again.
+        #[derive(serde::Deserialize)]
+        struct Said<'a> {
+            #[serde(borrow)]
+            result: Option<Reply<'a>>,
+            error: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Reply<'a> {
+            status: Option<u64>,
+            #[serde(default)]
+            listen: bool,
+            #[serde(borrow)]
+            body: Option<&'a serde_json::value::RawValue>,
+        }
+        let answer: Said = serde_json::from_str(&said).unwrap_or(Said {
+            result: None,
+            error: None,
+        });
+        if let Some(error) = &answer.error {
             return Answer::text(500, error);
         }
-        let reply = &answer["result"];
-        let Some(status) = reply["status"].as_u64().and_then(|s| u16::try_from(s).ok()) else {
+        let reply = answer.result;
+        let Some(status) = reply
+            .as_ref()
+            .and_then(|r| r.status)
+            .and_then(|s| u16::try_from(s).ok())
+        else {
             return Answer::text(500, &specboard_core::text!("agent.mcp.coreUnreadable"));
         };
+        let reply = reply.expect("a status was read from it");
         // A listen the key and the headers passed: the stream is this side's to keep.
-        if reply["listen"] == true
+        if reply.listen
             && let Some(id) = message.get("id")
         {
             return Answer::Listen(listen_events(id, &message["params"]));
         }
-        match &reply["body"] {
+        let body = reply.body.map(|b| b.get()).unwrap_or("null");
+        if body.starts_with('"') {
             // Not a JSON-RPC message: why the request is turned away (401 without a key).
-            Value::String(text) => Answer::text(status, text),
+            let text: String = serde_json::from_str(body).unwrap_or_default();
+            Answer::text(status, &text)
+        } else if body == "null" {
             // A notification: nothing to answer with.
-            Value::Null => Answer::empty(status),
-            body => Answer::json(status, body.to_string()),
+            Answer::empty(status)
+        } else {
+            Answer::json(status, body.to_string())
         }
     }
 
@@ -414,6 +450,8 @@ impl Mcp {
             }
         }
         if let Ok(out) = connection.try_clone() {
+            // A client that stops reading does not hold the pings up past this.
+            let _ = out.set_write_timeout(Some(Duration::from_secs(5)));
             self.streams
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -430,10 +468,16 @@ impl Mcp {
     /// A comment on every open stream: what idle timeouts would close is kept, and a client gone
     /// without closing is found out.
     fn ping(&self) {
+        // Written with the list let go of: a new stream is not kept waiting on a slow one.
+        let held = std::mem::take(&mut *self.streams.lock().unwrap_or_else(|e| e.into_inner()));
+        let alive: Vec<Listening> = held
+            .into_iter()
+            .filter_map(|mut s| s.out.write_all(b": ping\n\n").is_ok().then_some(s))
+            .collect();
         self.streams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain_mut(|s| s.out.write_all(b": ping\n\n").is_ok());
+            .extend(alive);
     }
 }
 

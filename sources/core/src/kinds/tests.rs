@@ -66,7 +66,7 @@ fn the_builtin_kinds_read() {
     // the stacked document `stackdoc`; 9 since the data card `instance` and its
     // section; and up by one with each
     // change since (builtin.json's history says which).
-    assert_eq!(kinds.version, 28);
+    assert_eq!(kinds.version, 30);
     let placeable: Vec<&str> = kinds.placeable().map(|k| k.name.as_str()).collect();
     assert_eq!(
         placeable,
@@ -315,7 +315,16 @@ fn the_builtin_sections_and_lines_read() {
         defs.line("rules").unwrap().to.said(),
         "note・freedoc・structdocのヘッダー・行"
     );
-    assert_eq!(defs.line("embed").unwrap().max, Some(1));
+    let embed = defs.line("embed").unwrap();
+    assert_eq!(embed.max, None);
+    let when = embed.field("when").unwrap();
+    assert_eq!(
+        when.fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["field", "equals"]
+    );
     assert!(defs.line("mentions").unwrap().from_text);
     assert_eq!(defs.line("holds").unwrap().owner, ["store"]);
 }
@@ -734,9 +743,10 @@ fn a_kind_takes_its_parents_fields_and_rows_first() {
     let shape = ["rules", "absentFields", "discriminator"];
     // How data of a record's shape is drawn as a list.
     let record = ["face"];
+    // An entity's indexes over its fields: a database's, not a value's.
     assert_eq!(
         names("entity"),
-        [&base[..], &shape[..], &record[..]].concat()
+        [&base[..], &shape[..], &record[..], &["indexes"][..]].concat()
     );
     // How a value or an enum is drawn on its own section's diagram is how it looks.
     assert_eq!(

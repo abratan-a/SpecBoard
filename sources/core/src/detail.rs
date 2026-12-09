@@ -22,7 +22,32 @@ pub(crate) fn typed(
     project_id: &str,
     branch: Option<&str>,
 ) -> Result<crate::model::Detail, String> {
-    crate::model::typed(&tree(store, project_id, branch)?.raw)
+    TYPED.with(|n| {
+        let (main, other) = n.get();
+        n.set(if branch.is_none() {
+            (main + 1, other)
+        } else {
+            (main, other + 1)
+        });
+    });
+    let tree = tree(store, project_id, branch)?;
+    // Typed once for every read of the tree kept: each takes the cards as they are (shared), not
+    // the JSON read over again.
+    let typed = tree
+        .typed
+        .get_or_init(|| crate::model::typed(&tree.raw).map(Arc::new));
+    typed.as_ref().map(|d| (**d).clone()).map_err(Clone::clone)
+}
+
+thread_local! {
+    /// How many trees were typed on this thread (`typed`): main's, and any other's. Typing goes over
+    /// the whole tree each time, kept or not — what the tests hold a read that types trees to.
+    static TYPED: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The trees typed on this thread so far (see `TYPED`).
+pub(crate) fn typed_on_this_thread() -> (u64, u64) {
+    TYPED.with(std::cell::Cell::get)
 }
 
 /// A tree read whole (`read`), and each of its cards' documents as the tree sees it, by id: what
@@ -32,6 +57,8 @@ pub(crate) fn typed(
 pub(crate) struct Tree {
     pub raw: Arc<Value>,
     pub docs: Arc<HashMap<String, Obj>>,
+    /// The tree typed (`typed`), once it was asked for.
+    pub typed: Arc<std::sync::OnceLock<Result<Arc<crate::model::Detail>, String>>>,
 }
 
 /// The tree `branch` of the project: the one kept when the read stands at a moment of the store
@@ -48,6 +75,7 @@ pub(crate) fn tree(store: &Reader, project_id: &str, branch: Option<&str>) -> Re
         let tree = Tree {
             raw: Arc::new(raw),
             docs: Arc::new(docs),
+            typed: Arc::default(),
         };
         Ok((tree, weight))
     };
@@ -180,7 +208,7 @@ pub(crate) fn bring_card(
     };
     let fields = fields_of(after);
     // Its own: one shared with a reading kept from before is copied first.
-    let card = std::rc::Rc::make_mut(card);
+    let card = std::sync::Arc::make_mut(card);
     for key in SAID_ALONE {
         let said = text(&fields, key).unwrap_or_default();
         match key {
@@ -1094,6 +1122,8 @@ struct Card {
     discriminator: Option<String>,
     /// An entity's or a value's list face: how data of its shape is drawn as a list.
     face: Option<Value>,
+    /// An entity's indexes over its fields, `[{fields, unique}]`.
+    indexes: Vec<Value>,
     enum_open: bool,
     place: Option<Place>,
     sort_order: i64,
@@ -1309,6 +1339,11 @@ fn card_of(
         absent_fields: wire::list_or_empty(f.get("absentFields"), wire::absent_field),
         discriminator: text(&f, "discriminator"),
         face: f.get("face").filter(|v| v.is_object()).cloned(),
+        indexes: if kind == "entity" {
+            indexes_of(f.get("indexes"))
+        } else {
+            Vec::new()
+        },
         enum_open: f.get("open").and_then(Value::as_bool).unwrap_or(false),
         place,
         sort_order: int(doc, "order"),
@@ -1326,6 +1361,29 @@ fn card_of(
         kind,
         ..Card::default()
     }
+}
+
+/// An entity's indexes as it keeps them: each `{fields, unique}` whose fields are names, the unique
+/// written only when it is.
+fn indexes_of(kept: Option<&Value>) -> Vec<Value> {
+    kept.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|index| {
+            let names: Vec<&str> = index
+                .get("fields")?
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<_>>()?;
+            let mut out = Map::new();
+            out.insert("fields".into(), names.into());
+            if index.get("unique").and_then(Value::as_bool) == Some(true) {
+                out.insert("unique".into(), true.into());
+            }
+            Some(Value::Object(out))
+        })
+        .collect()
 }
 
 fn inner_of(id: &str, doc: &Obj, made: &Composition, project_id: &str) -> Card {
@@ -1844,6 +1902,9 @@ fn card_json(c: &Card) -> Value {
     if let Some(face) = &c.face {
         put("face", face.clone());
     }
+    if !c.indexes.is_empty() {
+        put("indexes", Value::Array(c.indexes.clone()));
+    }
     put("enumOpen", c.enum_open.into());
     if let Some(x) = c.place.as_ref().and_then(|p| p.x) {
         put("posX", x.into());
@@ -1951,11 +2012,21 @@ struct FieldRow {
     label: String,
     kind: String,
     ref_schema_id: Option<String>,
+    /// Every embedding line's card in the lines' order, with the line's `when`: a union's members.
+    members: Vec<(String, Option<Value>)>,
     points_at: Option<Value>,
     is_array: bool,
     is_required: bool,
     is_nullable: bool,
     const_value: Option<Value>,
+    /// Its default, and what its values are held to besides its type: none for none.
+    default_value: Option<Value>,
+    minimum: Option<Value>,
+    maximum: Option<Value>,
+    min_length: Option<Value>,
+    max_length: Option<Value>,
+    min_items: Option<Value>,
+    max_items: Option<Value>,
     is_unique: bool,
     is_pk: bool,
     description: String,
@@ -1982,6 +2053,7 @@ fn field_rows(list: &[Value], parent: Option<(&str, &str)>) -> Vec<FieldRow> {
             None => crate::pathtext::quote(&name).into_owned(),
         };
         let flag = |key: &str| f.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let given = |key: &str| f.get(key).filter(|v| !v.is_null()).cloned();
         out.push(FieldRow {
             id: id.clone(),
             parent: parent.map(|(p, _)| p.to_string()),
@@ -1990,11 +2062,19 @@ fn field_rows(list: &[Value], parent: Option<(&str, &str)>) -> Vec<FieldRow> {
             label: text(&f, "label").unwrap_or_default(),
             kind: text(&f, "type").unwrap_or_else(|| "string".to_string()),
             ref_schema_id: None,
+            members: Vec::new(),
             points_at: None,
             is_array: flag("array"),
             is_required: flag("required"),
             is_nullable: flag("nullable"),
             const_value: f.get("const").cloned(),
+            default_value: given("default"),
+            minimum: given("minimum").filter(Value::is_number),
+            maximum: given("maximum").filter(Value::is_number),
+            min_length: given("minLength").filter(Value::is_u64),
+            max_length: given("maxLength").filter(Value::is_u64),
+            min_items: given("minItems").filter(Value::is_u64),
+            max_items: given("maxItems").filter(Value::is_u64),
             is_unique: flag("unique"),
             is_pk: flag("primaryKey"),
             description: text(&f, "description").unwrap_or_default(),
@@ -2051,7 +2131,13 @@ fn legacy_lines(card: &mut Card, defs: &crate::kinds::Defs, named: &HashMap<Stri
         if def.base == crate::kinds::Base::Embed && !from.is_empty() {
             if let Some(row) = card.field_rows.iter_mut().find(|r| r.path == from) {
                 row.kind = "ref".to_string();
-                row.ref_schema_id = to;
+                // A union is read by its first member where one shape is asked for.
+                if row.ref_schema_id.is_none() {
+                    row.ref_schema_id = to.clone();
+                }
+                if let Some(to) = to {
+                    row.members.push((to, fields.get("when").cloned()));
+                }
             }
             continue;
         }
@@ -2224,12 +2310,42 @@ fn field_json(
     if let Some(target) = row.ref_schema_id.as_ref().filter(|t| known(t)) {
         out.insert("refSchemaId".into(), target.clone().into());
     }
+    // A union's members, when it is one (`specboard://SpecBoard/Docs/Design:CardKinds`「形どうしの和」).
+    if row.members.len() > 1 || row.members.iter().any(|(_, when)| when.is_some()) {
+        let members: Vec<Value> = row
+            .members
+            .iter()
+            .filter(|(id, _)| known(id))
+            .map(|(id, when)| {
+                let mut one = Map::new();
+                one.insert("schemaId".into(), id.clone().into());
+                if let Some(when) = when {
+                    one.insert("when".into(), when.clone());
+                }
+                Value::Object(one)
+            })
+            .collect();
+        out.insert("members".into(), Value::Array(members));
+    }
     out.insert("pointsAt".into(), Value::Array(points_at));
     out.insert("isArray".into(), row.is_array.into());
     out.insert("isRequired".into(), row.is_required.into());
     out.insert("isNullable".into(), row.is_nullable.into());
     if let Some(c) = &row.const_value {
         out.insert("constValue".into(), c.clone());
+    }
+    for (key, given) in [
+        ("defaultValue", &row.default_value),
+        ("minimum", &row.minimum),
+        ("maximum", &row.maximum),
+        ("minLength", &row.min_length),
+        ("maxLength", &row.max_length),
+        ("minItems", &row.min_items),
+        ("maxItems", &row.max_items),
+    ] {
+        if let Some(v) = given {
+            out.insert(key.into(), v.clone());
+        }
     }
     out.insert("isUnique".into(), row.is_unique.into());
     out.insert("isPk".into(), row.is_pk.into());

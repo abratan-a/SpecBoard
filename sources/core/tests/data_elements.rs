@@ -469,7 +469,7 @@ fn a_list_without_bodies_leaves_a_data_cards_values_out() {
     let listed = ok(
         &core,
         "card_list",
-        json!({"value": {"section": "Data", "kind": "instance", "body": false}}),
+        json!({"value": {"section": "Data", "kind": "instance", "include": ["fields"], "body": false}}),
     );
     let cards = listed["cards"].as_array().unwrap();
     assert_eq!(cards.len(), 2, "{listed}");
@@ -478,7 +478,7 @@ fn a_list_without_bodies_leaves_a_data_cards_values_out() {
     let whole = ok(
         &core,
         "card_list",
-        json!({"value": {"section": "Data", "kind": "instance"}}),
+        json!({"value": {"section": "Data", "kind": "instance", "include": ["fields"]}}),
     );
     assert!(
         whole["cards"]

@@ -150,7 +150,7 @@ fn walk_fields<'a>(
     let mut list: &'a [Field] = &shape.fields;
     let mut out: Vec<&'a Field> = Vec::new();
     let mut open = false;
-    for name in &names {
+    for (i, name) in names.iter().enumerate() {
         if open {
             let at = out.last().map_or("", |f| f.name.as_str());
             return Err(text!("tables.path.inArray", at));
@@ -164,7 +164,14 @@ fn walk_fields<'a>(
                 fields = crate::text::List::of(list.iter().map(|f| f.name.as_str()))
             ));
         };
-        let inner = super::instances::inner_fields(project, field);
+        // A union goes on in its first member that has the next name.
+        let inner = match names.get(i + 1) {
+            Some(next) if field.is_ref() && field.is_union() => {
+                super::instances::member_named(project, field, next)
+                    .map_or(&[][..], |m| m.fields.as_slice())
+            }
+            _ => super::instances::inner_fields(project, field),
+        };
         let all = every(name);
         if (pick.is_some() || all) && !field.is_array {
             return Err(text!("tables.path.notArray", base));

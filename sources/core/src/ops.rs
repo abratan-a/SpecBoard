@@ -70,6 +70,28 @@ pub(crate) fn tree<'a>(
     Ok((project, tree))
 }
 
+thread_local! {
+    /// The window of the app whose request is being answered on this thread (`call`'s `window`): what the
+    /// trees it writes are told with, so the app tells the window that wrote apart from the others. Not who
+    /// writes: a hold and the history stay the Mac's (`Who`).
+    static WINDOW: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The window bound before (`bind_window`), put back when the request is answered.
+#[must_use = "the window is bound only while this is held"]
+pub(crate) struct WindowBound(Option<u64>);
+
+impl Drop for WindowBound {
+    fn drop(&mut self) {
+        WINDOW.with(|w| w.set(self.0));
+    }
+}
+
+/// Binds the window a request names (none: no window) to this thread until what is returned is dropped.
+pub(crate) fn bind_window(window: Option<u64>) -> WindowBound {
+    WindowBound(WINDOW.with(|w| w.replace(window)))
+}
+
 impl Core {
     /// The requests of this module; none when `op` is not one of them.
     pub(crate) fn history_op(&self, op: &str, request: &Value) -> Option<Result<Value, String>> {
@@ -106,7 +128,11 @@ impl Core {
                 let store = self.reading()?;
                 let (project, tree) = tree(&store, request, op)?;
                 let limit = request.get("limit").and_then(Value::as_i64).unwrap_or(200);
-                let commits = write::history_of(&store.conn, project, tree, limit)?;
+                // `after`: only those since the newest the window holds.
+                let commits = match request.get("after").and_then(Value::as_i64) {
+                    Some(after) => write::history_after(&store.conn, project, tree, after, limit)?,
+                    None => write::history_of(&store.conn, project, tree, limit)?,
+                };
                 Ok(json!({ "commits": commits.iter().map(|c| json!({
                     "seq": c.seq,
                     "at": c.at,
@@ -212,11 +238,21 @@ impl Core {
                 if self.lock().project(&project)?.is_none() {
                     return Err(text!("ops.error.projectNotFound"));
                 }
+                // A project moved away is let go of only as it was bundled: written meanwhile, what
+                // was written would go with it.
+                let bundled = request.get("digest").and_then(Value::as_str);
                 self.plain_writing(Who::screen_for(request), |tx| match op {
                     "project_archive_copy" => Ok(json!({ "project": tx.archive_copy(&project)? })),
                     "project_archive" => tx.archive_project(&project).map(|_| json!({})),
                     "project_restore" => tx.restore_project(&project).map(|_| json!({})),
-                    _ => tx.delete_project(&project).map(|_| json!({})),
+                    _ => {
+                        if let Some(bundled) = bundled
+                            && write::bundle_digest(tx.conn(), &project)? != bundled
+                        {
+                            return Err(text!("ops.error.writtenWhileMoving"));
+                        }
+                        tx.delete_project(&project).map(|_| json!({}))
+                    }
                 })
             }
             _ => self.writing(
@@ -378,11 +414,15 @@ impl Core {
         if !code_lines.is_empty() {
             crate::tools::code_review::record_written(self, &who, &code_lines);
         }
+        let window = WINDOW.with(std::cell::Cell::get);
         for (project, branch) in touched {
             let rev = self.next_rev();
-            self.tell(
-                &json!({ "op": "changed", "project": project, "branch": branch, "rev": rev }),
-            );
+            let mut notice =
+                json!({ "op": "changed", "project": project, "branch": branch, "rev": rev });
+            if let Some(window) = window {
+                notice["window"] = window.into();
+            }
+            self.tell(&notice);
         }
         Ok(out)
     }

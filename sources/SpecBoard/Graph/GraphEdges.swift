@@ -645,6 +645,7 @@ enum GraphEdges {
         }
         func clear(_ at: CGPoint) -> Bool { !boxes.contains { $0.intersects(rect(at)) } }
         if clear(wire.label) { return wire.label }
+        let legs = LineRouter.lengths(wire.corners)
         func along(_ t: CGFloat) -> CGPoint {
             let on: CGPoint
             if wire.corners.isEmpty {
@@ -653,13 +654,14 @@ enum GraphEdges {
                 on = CGPoint(x: a * wire.start.x + b * wire.control1.x + c * wire.control2.x + d * wire.end.x,
                              y: a * wire.start.y + b * wire.control1.y + c * wire.control2.y + d * wire.end.y)
             } else {
-                on = LineRouter.point(wire.corners, at: t)
+                on = LineRouter.point(wire.corners, lengths: legs, at: t)
             }
             return CGPoint(x: on.x, y: on.y - 5)
         }
         for step in 1...40 {
-            for t in [0.5 - CGFloat(step) * 0.01, 0.5 + CGFloat(step) * 0.01] where clear(along(t)) {
-                return along(t)
+            for t in [0.5 - CGFloat(step) * 0.01, 0.5 + CGFloat(step) * 0.01] {
+                let spot = along(t)
+                if clear(spot) { return spot }
             }
         }
         return nil

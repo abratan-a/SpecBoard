@@ -36,9 +36,12 @@ struct FieldEdit {
     var isPk: Bool?
     var description: String?
     var also: [String]?
+    /// What its values are held to (`default`, `minimum`, `maxLength`…), each as it is written: `NSNull` takes it
+    /// away.
+    var held: [String: Any] = [:]
 
     var wire: [String: Any] {
-        var out: [String: Any] = [:]
+        var out: [String: Any] = held
         if let name { out["name"] = name }
         if let label { out["label"] = label }
         if let type { out["type"] = type.rawValue }

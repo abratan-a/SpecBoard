@@ -43,6 +43,7 @@ extension AppModel {
         do {
             let back = resultView?.back ?? openTrees[projectId]
             let opened = try core.openMergeRequestResult(projectId, number: number, places: places)
+            shared.resultOpened(projectId, in: self)
             show(ResultView(branch: opened.branch, of: .request(number), title: Self.requestTitle(request),
                             removed: Self.removed(opened.preview), back: back, stale: request.state == .stale,
                             gone: gone(projectId, opened.preview)),
@@ -58,6 +59,7 @@ extension AppModel {
         do {
             let back = resultView?.back ?? openTrees[projectId]
             let opened = try core.openMergeResult(projectId, source: source, take: take, places: places)
+            shared.resultOpened(projectId, in: self)
             show(ResultView(branch: opened.branch, of: .merge(source: source, take: take, places: places, keep: keep),
                             title: mergeTitle(source: source), removed: Self.removed(opened.preview),
                             back: back, stale: false, gone: gone(projectId, opened.preview)),
@@ -114,11 +116,15 @@ extension AppModel {
     }
 
     private func show(_ view: ResultView, in projectId: String, card: String?) {
+        // What the document editors have typed goes into the tree it was typed in: the result is read only.
+        saveTyped()
+        writing = nil
         resultView = view
         openTrees[projectId] = view.branch
         lastError = nil
         select(projectId)
-        if let card { open(path: card) }
+        // A card changed, named from the list of what the merge changes: opened compared with main.
+        if let card, open(path: card), let id = openCard?.id, compareCount(id) != nil { startCompare(id) }
     }
 
     private static func removed(_ preview: MergePreview) -> [String] {

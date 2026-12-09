@@ -25,7 +25,10 @@ struct InstanceEditor: View {
             .font(.app(11))
             .padding(.horizontal, 14).padding(.vertical, 8)
             Divider()
-            if let shape {
+            CompareBand(model: model, card: card)
+            if let shape, let compared = model.compared(card.id) {
+                comparedRows(shape, CardCompare.values(compared))
+            } else if let shape {
                 ScrollView {
                     SwiftUI.Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 8) {
                         ForEach(shown(shape), id: \.id) { field in row(field) }
@@ -43,15 +46,93 @@ struct InstanceEditor: View {
 }
 
 extension InstanceEditor {
-    /// Its shape's fields shown: a discriminator's branch only when it is written.
+    /// Its values compared with main, read only: each field whose value changed marked, main's value under it, and
+    /// what changed inside a list or an object said by its path; the arrows' place brought into sight.
+    private func comparedRows(_ shape: SchemaNode, _ marks: [String: CardCompare.ValueMark]) -> some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(shown(shape), id: \.id) { field in comparedRow(field, marks) }
+                }
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onChange(of: model.compareLitPlace) { _, lit in
+                guard let lit, let row = rowOf(lit, shape) else { return }
+                withAnimation(.easeOut(duration: 0.15)) { scroll.scrollTo(row, anchor: .center) }
+            }
+        }
+    }
+
+    /// The field's row a place the arrows go to is drawn in.
+    private func rowOf(_ anchor: String, _ shape: SchemaNode) -> String? {
+        guard anchor.hasPrefix("row:") else { return nil }
+        let path = String(anchor.dropFirst(4))
+        return shown(shape).map { "row:" + PathText.quote($0.name) }.first { key in
+            let top = String(key.dropFirst(4))
+            return path == top || path.hasPrefix(top + ".") || path.hasPrefix(top + "[")
+        }
+    }
+
+    private func comparedRow(_ field: FieldNode, _ marks: [String: CardCompare.ValueMark]) -> some View {
+        let key = PathText.quote(field.name)
+        let own = marks[key]
+        let inside = marks.filter { $0.key.hasPrefix(key + ".") || $0.key.hasPrefix(key + "[") }
+            .sorted { $0.key < $1.key }
+        let change = own?.change ?? (inside.isEmpty ? nil : .change)
+        // Lit when the place is the field's value or one inside it (a line's row may be a value no change marks).
+        let lit = model.compareLitPlace.map { lit in
+            lit == "row:\(key)" || lit.hasPrefix("row:\(key).") || lit.hasPrefix("row:\(key)[")
+        } ?? false
+        let value = InstanceRows.value(card.data, at: [key])
+        let red = ChangeMark.Tint.red.color
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(field.name).font(.app(12, design: .monospaced))
+                InstanceBadge(text: badge(field))
+                InstanceValueControl(model: model, field: field, value: value, key: "\(card.id)|\(field.name)|compared",
+                                     editable: false) { _ in }
+            }
+            if let own, own.change != .add {
+                Text(L10n[.CardEditor.compareWas(own.was ?? "—")]).font(.app(10.5))
+                    .strikethrough(own.change == .change).foregroundStyle(red)
+            }
+            ForEach(inside, id: \.key) { path, mark in
+                HStack(spacing: 6) {
+                    Text(mark.change.sign + " " + path).foregroundStyle(mark.change.tint.color)
+                    if mark.change != .add, let was = mark.was {
+                        Text(L10n[.CardEditor.compareWas(was)]).strikethrough(mark.change == .change).foregroundStyle(red)
+                    }
+                }
+                .font(.app(10.5, design: .monospaced))
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .compareMark(change, lit: lit, signed: true)
+        .id("row:\(key)")
+    }
+
+    /// A field's type's badge as its card's row says it: a union's value, the member it is read by.
+    private func badge(_ field: FieldNode) -> String {
+        let lookup: SchemaLookup = { model.detail?.directory.schema(id: $0) }
+        let read = InstanceRows.member(field, at: PathText.quote(field.name), reads: card.unionReads, lookup: lookup)
+        return InstanceRows.badge(field, lookup: lookup, read: field.union == nil ? nil : read)
+    }
+
+    /// Its shape's fields shown: a discriminator's branch only when it is written; a field its lines'
+    /// `when` limits, in their branches or when it is written.
     private func shown(_ shape: SchemaNode) -> [FieldNode] {
-        shape.fields.filter { $0.variants.isEmpty || InstanceRows.value(card.data, at: [PathText.quote($0.name)]) != nil }
+        shape.fields.filter { field in
+            (field.variants.isEmpty && InstanceRows.inBranch(field, holder: card.data?.asObject))
+                || InstanceRows.value(card.data, at: [PathText.quote(field.name)]) != nil
+        }
     }
 
     /// One field: its name (marked when it is required and has no value), its type's badge, its input.
     private func row(_ field: FieldNode) -> some View {
         let value = InstanceRows.value(card.data, at: [PathText.quote(field.name)])
-        let badge = InstanceRows.badge(field, lookup: { model.detail?.directory.schema(id: $0) })
+        let badge = badge(field)
         return SwiftUI.GridRow {
             HStack(spacing: 4) {
                 if field.isRequired, value == nil {
@@ -188,7 +269,9 @@ struct InstanceValueControl: View {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return set(nil) }
         guard let data = trimmed.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+              // A number past what a double holds reads as infinite, which JSON cannot hold.
+              JSONSerialization.isValidJSONObject([parsed]) else {
             problem = L10n[.Properties.inputJsonProblem]
             return
         }

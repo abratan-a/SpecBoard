@@ -28,7 +28,8 @@ use crate::model::{Card, Detail, ExportSetting, Field, Ghost, Rule};
 use crate::notetext::{self, plain_path};
 use crate::ojson;
 use crate::text::Keyed;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -898,6 +899,106 @@ pub fn rule_string<'r>(rule: &'r Rule, key: &str) -> Option<&'r str> {
     rule.get(key).and_then(Value::as_str)
 }
 
+/// The regexes of a field's `pattern` rules, as written: what each of its texts (each element's, in an
+/// array) matches.
+pub fn field_patterns(field: &crate::model::Field) -> Vec<&str> {
+    field
+        .rules
+        .iter()
+        .filter(|r| rule_kind(r) == "pattern")
+        .filter_map(|r| rule_string(r, "regex"))
+        .collect()
+}
+
+/// What a field's value — each element's, in an array — is held to under JSON Schema's names: a number's
+/// range, a text's length, its patterns (one as `pattern`, several as `allOf`, since a schema holds one
+/// `pattern`).
+pub fn element_keywords(field: &crate::model::Field) -> Vec<(&'static str, Value)> {
+    let mut out: Vec<(&'static str, Value)> = Vec::new();
+    for (key, given) in [("minimum", &field.minimum), ("maximum", &field.maximum)] {
+        if let Some(v) = given {
+            out.push((key, v.clone()));
+        }
+    }
+    for (key, given) in [
+        ("minLength", field.min_length),
+        ("maxLength", field.max_length),
+    ] {
+        if let Some(v) = given {
+            out.push((key, v.into()));
+        }
+    }
+    let patterns = field_patterns(field);
+    match patterns.as_slice() {
+        [] => {}
+        [one] => out.push(("pattern", (*one).into())),
+        many => out.push((
+            "allOf",
+            Value::Array(many.iter().map(|p| json!({ "pattern": p })).collect()),
+        )),
+    }
+    out
+}
+
+/// A number's lowest and highest as they are said (`1〜65535`, `0 以上`): none when it has neither.
+pub fn range_said(low: Option<&Value>, high: Option<&Value>) -> Option<String> {
+    Some(match (low, high) {
+        (Some(low), Some(high)) => text!("exportDocs.held.between", low, high),
+        (Some(low), None) => text!("exportDocs.held.atLeast", low),
+        (None, Some(high)) => text!("exportDocs.held.atMost", high),
+        (None, None) => return None,
+    })
+}
+
+/// What a field's values are held to besides their type, as a document's table says it: an array's
+/// count, a number's range, a text's length, each in its words (`1〜10 個・長さ 40 以下`). None when
+/// nothing is.
+pub fn held_said(field: &crate::model::Field) -> Option<String> {
+    let number = |v: Option<u64>| v.map(Value::from);
+    let (fewest, most) = (number(field.min_items), number(field.max_items));
+    let count = match (&fewest, &most) {
+        (Some(low), Some(high)) => Some(text!("exportDocs.held.countBetween", low, high)),
+        (Some(low), None) => Some(text!("exportDocs.held.countAtLeast", low)),
+        (None, Some(high)) => Some(text!("exportDocs.held.countAtMost", high)),
+        (None, None) => None,
+    };
+    let range = range_said(field.minimum.as_ref(), field.maximum.as_ref());
+    let (shortest, longest) = (number(field.min_length), number(field.max_length));
+    let length = range_said(shortest.as_ref(), longest.as_ref())
+        .map(|range| text!("exportDocs.held.length", range));
+    let said: Vec<String> = [count, range, length].into_iter().flatten().collect();
+    (!said.is_empty()).then(|| crate::text::list(&said))
+}
+
+/// An entity's indexes as the code's comments say them, one a line (`インデックス: tenant, email（一意）`).
+pub fn index_notes(card: &Card) -> Vec<String> {
+    card.indexes
+        .iter()
+        .map(|index| {
+            let fields = index.fields.join(", ");
+            if index.unique {
+                text!("exportCode.index.unique", fields)
+            } else {
+                text!("exportCode.index.plain", fields)
+            }
+        })
+        .collect()
+}
+
+/// What a whole field is held to under JSON Schema's names: an array's count, and its default.
+pub fn field_keywords(field: &crate::model::Field) -> Vec<(&'static str, Value)> {
+    let mut out: Vec<(&'static str, Value)> = Vec::new();
+    for (key, given) in [("minItems", field.min_items), ("maxItems", field.max_items)] {
+        if let Some(v) = given {
+            out.push((key, v.into()));
+        }
+    }
+    if let Some(default) = &field.default_value {
+        out.push(("default", sorted(default)));
+    }
+    out
+}
+
 /// A value the tool never interprets, as SP writes it: an object's keys sorted.
 pub fn sorted(value: &Value) -> Value {
     match value {
@@ -1137,6 +1238,9 @@ impl<'a> Union<'a> {
             for v in &f.variants {
                 add(v);
             }
+            for when in f.members.iter().filter_map(|m| m.when.as_ref()) {
+                add(&when.equals);
+            }
         }
         if values.is_empty() {
             return None;
@@ -1161,6 +1265,30 @@ impl<'a> Union<'a> {
             shared,
             by_value,
         })
+    }
+
+    /// The fields of the branch for `value`, the shared ones first: a field whose lines say by
+    /// `when` which shape it is is that branch's shape alone, and not in a branch no line names.
+    pub fn branch(&self, value: &str) -> Vec<Cow<'a, Field>> {
+        let mut out = Vec::new();
+        for &f in &self.shared {
+            if f.when_field().is_none() {
+                out.push(Cow::Borrowed(f));
+            } else if let Some(id) = f.member_when(value) {
+                let mut one = f.clone();
+                one.ref_schema_id = Some(id.to_string());
+                one.members.clear();
+                out.push(Cow::Owned(one));
+            }
+        }
+        out.extend(
+            self.by_value
+                .get(value)
+                .into_iter()
+                .flatten()
+                .map(|&f| Cow::Borrowed(f)),
+        );
+        out
     }
 }
 
@@ -1708,14 +1836,12 @@ pub(crate) fn layout_named(
     (planned, problems)
 }
 
-/// The cards a schema holds by `ref`, at any depth of its fields.
+/// The cards a schema holds by `ref`, at any depth of its fields: every shape of a union.
 fn embedded(card: &Card) -> Vec<String> {
     fn walk(fields: &[Field], out: &mut Vec<String>) {
         for f in fields {
-            if f.is_ref()
-                && let Some(id) = &f.ref_schema_id
-            {
-                out.push(id.clone());
+            if f.is_ref() {
+                out.extend(f.shapes().map(String::from));
             }
             walk(&f.children, out);
         }

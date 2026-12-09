@@ -274,57 +274,42 @@ fn a_flow_is_read_as_one_markdown_with_every_node_its_rows_and_its_ways() {
     assert_eq!(said["branch"], "main", "{said}");
     assert_eq!(said["path"], "Charts/Shop:Tell", "{said}");
     assert!(said["rev"].is_string(), "{said}");
-    // Its label, its description with the paths as written, its flowchart as the diagram is.
-    assert!(
-        text.starts_with(
-            "# 知らせる\n\n返金が済んだら [[Schemas:Customer]] に知らせる\n\n```mermaid\n"
-        ),
-        "{text}"
-    );
-    let drawn = ok(
-        &core,
-        "card_read",
-        json!({"target": "Charts/Shop:Tell", "value": {"as": "diagram", "shape": "flowchart"}}),
-    );
-    let drawn = text_in(&drawn, "mermaid");
-    let chart = drawn.split_once("flowchart LR\n").unwrap().1;
-    assert!(text.contains(chart.trim_end()), "{text}\n{drawn}");
-    // Every node in the flow's order, each its name and kind, what it is and where it goes on.
-    let headings: Vec<&str> = text.lines().filter(|l| l.starts_with("## ")).collect();
+    // Its label, its description with the paths as written, then one item a node in the flow's
+    // order: no picture, the flow's own nodes by their names.
     assert_eq!(
-        headings,
-        [
-            "## start（begin）",
-            "## send（process）",
-            "## wait（wait）",
-            "## again（run）",
-            "## done（end）",
-            "## gave_up（end）"
-        ]
+        text,
+        "# 知らせる\n\n返金が済んだら [[Schemas:Customer]] に知らせる\n\n\
+         - `start` begin — トリガー: `event`; event: [[Charts/Shop:Refund]] が `success` → `send`\n\n\
+         \x20 返金の終わりを受ける\n\
+         - `send` process「送る」 → `wait`\n\
+         \x20 - `steps[0]` send `mailer`（via `http`）; 運ぶもの: [[Schemas/Ordering:Order.id]] — メールで\n\
+         - `wait` wait — 待つもの: `timer`; タイムアウト: 1時間 → `again`\n\
+         \x20 - タイムアウトしたら → `gave_up`\n\
+         - `again` run — 呼ぶ flow: [[Charts/Shop:Checkout]] → `done`\n\
+         \x20 - 失敗したら → `gave_up`\n\
+         - `done` end — 結果: `success`\n\
+         - `gave_up` end — 結果: `cancelled`"
     );
-    for part in [
-        "## start（begin）\n\n返金の終わりを受ける\n\n- トリガー: `event`\n- event: [[Charts/Shop:Refund]] が `success`\n- 次: [[Charts/Shop:Tell.send]]\n",
-        "## send（process）\n\n**送る**\n\n| ステップ | do | 相手・パス | 運ぶもの | 説明 |\n|---|---|---|---|---|\n| `steps[0]` | send | `mailer`（via `http`） | [[Schemas/Ordering:Order.id]] | メールで |\n\n- 次: [[Charts/Shop:Tell.wait]]\n",
-        "## wait（wait）\n\n- 待つもの: `timer`\n- タイムアウト: 1時間\n- 次: [[Charts/Shop:Tell.again]]\n- タイムアウトしたら: [[Charts/Shop:Tell.gave_up]]\n",
-        "## again（run）\n\n- 呼ぶ flow: [[Charts/Shop:Checkout]]\n- 次: [[Charts/Shop:Tell.done]]\n- 失敗したら: [[Charts/Shop:Tell.gave_up]]\n",
-        "## gave_up（end）\n\n- 結果: `cancelled`",
-    ] {
-        assert!(text.contains(part), "{part}\n---\n{text}");
-    }
     // A start that receives, rows that call and send, the ways an eval parts, what an end gives
     // back.
     let (_, refund) = markdown(&core, "Charts/Shop:Refund");
     for part in [
-        "- トリガー: `receive`\n- 相手: [[Charts/Shop:Checkout]]\n- 運ぶもの: [[Schemas/Ordering:Order.total]]\n",
-        "| `steps[0]` | call | `payment-gateway` | [[Schemas/Ordering:Order.total]] → [[Schemas/Ordering:Order.status]] |  |",
-        "| `steps[1]` | send | [[Charts/Shop:Checkout]] | [[Schemas/Ordering:Order.id]] |  |",
-        "- 次（並列）: [[Charts/Shop:Refund.a]]、[[Charts/Shop:Refund.b]]",
-        "- 判断に使う値: [[Schemas/Ordering:Order.status]]\n- 条件 [[Schemas:Status]] が paid: [[Charts/Shop:Refund.done]]\n- それ以外: [[Charts/Shop:Refund.ask]]",
-        "- 結果: `success`\n- 返す相手: 開始の相手\n- 返すもの: [[Schemas/Ordering:Order.id]]",
+        "トリガー: `receive`; 相手: [[Charts/Shop:Checkout]]; 運ぶもの: [[Schemas/Ordering:Order.total]]",
+        "\n  - `steps[0]` call `payment-gateway`; 運ぶもの: [[Schemas/Ordering:Order.total]] → [[Schemas/Ordering:Order.status]]\n",
+        "\n  - `steps[1]` send [[Charts/Shop:Checkout]]; 運ぶもの: [[Schemas/Ordering:Order.id]]\n",
+        " → `a`、`b`（並列）\n",
+        " — 判断に使う値: [[Schemas/Ordering:Order.status]]\n  - 条件 [[Schemas:Status]] が paid → `done`\n",
+        "\n  - それ以外 → `ask`",
+        " — 結果: `success`; 返す相手: 開始の相手; 返すもの: [[Schemas/Ordering:Order.id]]",
     ] {
         assert!(refund.contains(part), "{part}\n---\n{refund}");
     }
-    // Written out, its page says the same of each node, the paths as a document writes them out.
+    for (flow, said) in [("Tell", &text), ("Refund", &refund)] {
+        assert!(!said.contains("```mermaid"), "{said}");
+        assert!(!said.contains(&format!("[[Charts/Shop:{flow}.")), "{said}");
+    }
+    // Written out, its page has its picture and after it the same items, the paths as a document
+    // writes them out.
     let page = ok(
         &core,
         "export_read",
@@ -332,12 +317,21 @@ fn a_flow_is_read_as_one_markdown_with_every_node_its_rows_and_its_ways() {
     );
     let page = page["files"][0]["text"].as_str().unwrap();
     for part in [
-        "### check（eval）\n\n- 判断に使う値: `Order.status`\n- 条件 Status が paid: [`Refund.done`](charts.md#refund)\n",
-        "| `steps[1]` | send | [購入](charts.md#checkout) | `Order.id` |  |",
-        "### again（run）\n\n- 呼ぶ flow: [購入](charts.md#checkout)\n",
+        "\n- `check` eval — 判断に使う値: `Order.status`\n  - 条件 Status が paid → `done`\n",
+        "\n  - `steps[1]` send [購入](charts.md#checkout); 運ぶもの: `Order.id`\n",
+        "\n- `again` run — 呼ぶ flow: [購入](charts.md#checkout) → `check`\n",
     ] {
         assert!(page.contains(part), "{part}\n---\n{page}");
     }
+    let refund = &page[page.find("\n## Refund\n").unwrap()..];
+    let picture = refund.find("```mermaid\n").unwrap();
+    assert!(
+        picture
+            < refund
+                .find("\n- `start` begin — トリガー: `receive`")
+                .unwrap(),
+        "{refund}"
+    );
     // A node is no document: what can be read so is said.
     let (failed, said) = call(
         &core,
@@ -345,6 +339,74 @@ fn a_flow_is_read_as_one_markdown_with_every_node_its_rows_and_its_ways() {
         json!({"project": PROJECT, "target": "Charts/Shop:Tell.send", "value": {"as": "markdown"}}),
     );
     assert!(failed && said.contains("flow"), "{said}");
+}
+
+#[test]
+fn a_condition_naming_no_path_in_a_flow_with_rules_is_inspected() {
+    let core = Core::open(script_store()).unwrap();
+    ok(
+        &core,
+        "card_create",
+        json!({"value": {
+            "Docs:Rules": {"kind": "structdoc", "rows": [
+                {"name": "overlap", "kind": "item", "heading": "重なり", "rows": [
+                    {"name": "whenChecked", "kind": "text", "body": "仮か確定の予約の枠を変えたときに見る"}]}]},
+            "Charts:Change": {"kind": "flow", "connections": [{"line": "rules", "to": "Docs:Rules"}]},
+            "Charts:Change.start": {"kind": "begin", "trigger": "manual", "connections": [{"line": "next", "to": "needsOverlap"}]},
+            "Charts:Change.needsOverlap": {"kind": "eval", "connections": [
+                {"line": "condition", "to": "check", "fields": {"when": "[[Docs:Rules.overlap.whenChecked]] に当たる"}},
+                {"line": "condition", "to": "check", "fields": {"when": "確定済みで時刻を変えた"}},
+                {"line": "else", "to": "done"}]},
+            "Charts:Change.check": {"kind": "process", "connections": [{"line": "next", "to": "done"}]},
+            "Charts:Change.done": {"kind": "end", "outcome": "success"},
+            "Charts:Plain": {"kind": "flow"},
+            "Charts:Plain.start": {"kind": "begin", "trigger": "manual", "connections": [{"line": "next", "to": "ask"}]},
+            "Charts:Plain.ask": {"kind": "eval", "connections": [
+                {"line": "condition", "to": "done", "fields": {"when": "急ぎのとき"}},
+                {"line": "else", "to": "done"}]},
+            "Charts:Plain.done": {"kind": "end", "outcome": "success"}
+        }}),
+    );
+    let restated = |core: &Core| -> Vec<(String, String, String, String)> {
+        checked(core, "main")["restatedConditions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|i| {
+                (
+                    i["at"].as_str().unwrap().to_string(),
+                    i["problem"].as_str().unwrap().to_string(),
+                    i["kind"].as_str().unwrap().to_string(),
+                    i["next"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    };
+    // Only the condition of a flow with rules that says them over in words of its own.
+    assert_eq!(
+        restated(&core),
+        [(
+            "Charts:Change.needsOverlap".to_string(),
+            "条件「確定済みで時刻を変えた」はどのパスも指していません".to_string(),
+            "info".to_string(),
+            "check".to_string()
+        )]
+    );
+    // Said by the paths it rests on, it is no longer.
+    ok(
+        &core,
+        "card_update",
+        whole(
+            &core,
+            "Charts:Change.needsOverlap",
+            json!([
+                {"line": "condition", "to": "check", "fields": {"when": "[[Docs:Rules.overlap.whenChecked]] に当たる"}},
+                {"line": "condition", "to": "check", "fields": {"when": "[[Schemas:Status]] が confirmed で時刻を変えた"}},
+                {"line": "else", "to": "done"}
+            ]),
+        ),
+    );
+    assert!(restated(&core).is_empty());
 }
 
 #[test]
@@ -1440,7 +1502,7 @@ fn a_flow_wrong_among_those_made_in_one_call_is_refused_at_its_node() {
     let work = ok(
         &core,
         "card_read",
-        json!({"target": "Charts/Shop:Twice.work"}),
+        json!({"target": "Charts/Shop:Twice.work", "value": {"include": ["ref_by"]}}),
     );
     assert_eq!(
         work["referencedBy"],
@@ -1478,7 +1540,7 @@ fn a_way_leads_to_a_node_named_with_a_capital_letter() {
     let no_app = ok(
         &core,
         "card_read",
-        json!({"target": "Charts/Shop:Draw.noApp"}),
+        json!({"target": "Charts/Shop:Draw.noApp", "value": {"include": ["ref_by"]}}),
     );
     assert_eq!(
         no_app["referencedBy"],
@@ -1870,9 +1932,9 @@ fn a_flows_page_and_its_flowchart_name_every_partner_joined_with_a_dot() {
     make_login(&core);
     let (_, text) = markdown(&core, "Charts/Shop:Login");
     for part in [
-        "- 相手: [[Charts/Shop:Client]]・[[Charts/Shop:Agent]]・[[Charts/Shop:Mcp]]・`外の監視`\n",
-        "| `steps[0]` | send | [[Charts/Shop:Client]]・[[Charts/Shop:Agent]] | [[Schemas/Ordering:Order.total]] |  |",
-        "- 返す相手: [[Charts/Shop:Client]]・[[Charts/Shop:Agent]]・`記録`\n",
+        "; 相手: [[Charts/Shop:Client]]・[[Charts/Shop:Agent]]・[[Charts/Shop:Mcp]]・`外の監視`;",
+        "\n  - `steps[0]` send [[Charts/Shop:Client]]・[[Charts/Shop:Agent]]; 運ぶもの: [[Schemas/Ordering:Order.total]]\n",
+        "; 返す相手: [[Charts/Shop:Client]]・[[Charts/Shop:Agent]]・`記録`;",
     ] {
         assert!(text.contains(part), "{part}\n---\n{text}");
     }
@@ -1910,12 +1972,9 @@ fn a_compute_row_says_no_one_it_deals_with() {
     let (_, text) = markdown(&core, "Charts/Shop:Total");
     let row = text
         .lines()
-        .find(|l| l.contains("| compute |"))
+        .find(|l| l.contains("`steps[0]` compute"))
         .unwrap_or_else(|| panic!("{text}"));
-    assert_eq!(
-        row, "| `steps[0]` | compute |  |  | 合計を確かめる |",
-        "{text}"
-    );
+    assert_eq!(row, "  - `steps[0]` compute — 合計を確かめる", "{text}");
 }
 
 #[test]

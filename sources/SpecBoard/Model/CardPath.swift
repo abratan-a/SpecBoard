@@ -157,17 +157,17 @@ struct CardWalk {
             guard let shape = head.instanceOf.flatMap(card) else {
                 return .failure(Miss(kind: .customRow, holder: head, walked: [], fromHead: [], there: []))
             }
-            guard InstanceRows.fields(along: written, of: shape, card: card) != nil else {
+            guard InstanceRows.fields(along: written, of: shape, card: card, data: head.data, reads: head.unionReads) != nil else {
                 var walked: [String] = []
                 for name in written {
-                    guard InstanceRows.fields(along: walked + [name], of: shape, card: card) != nil else { break }
+                    guard InstanceRows.fields(along: walked + [name], of: shape, card: card, data: head.data, reads: head.unionReads) != nil else { break }
                     walked.append(name)
                 }
                 let there = walked.isEmpty ? shape.fields.map(\.name)
-                    : InstanceRows.fields(along: walked, of: shape, card: card)?.last.map { last -> [String] in
+                    : InstanceRows.fields(along: walked, of: shape, card: card, data: head.data, reads: head.unionReads)?.last.map { last -> [String] in
                         if last.isArray { return [] }
                         if last.type.isObject { return last.children.map(\.name) }
-                        return last.embeds.flatMap(card)?.fields.map(\.name) ?? []
+                        return withoutActuallyEscaping(card) { InstanceRows.shapeFields(last, lookup: $0).map(\.name) }
                     } ?? []
                 return .failure(Miss(kind: .customRow, holder: head, walked: walked, fromHead: walked, there: there))
             }
@@ -204,8 +204,9 @@ struct CardWalk {
             out.fields.append(next)
             out.place = .field(next)
             // A reference is a step of its own: the rest of the path lives over there.
+            // A union goes on in its first member that has the next name.
             if throughRefs, index < names.count - 1, next.type.isRef,
-               let target = next.embeds.flatMap(card) {
+               let target = InstanceRows.member(next, named: names[index + 1], card: card) {
                 out.holder = target
                 out.within = []
                 out.legs.append((target, []))

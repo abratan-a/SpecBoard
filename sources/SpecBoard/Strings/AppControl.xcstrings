@@ -524,13 +524,13 @@
       }
     },
     "error.noSuchWindow" : {
-      "comment" : "app_control's answer when the named window isn't this one. The arguments are the name given and this window's name.",
+      "comment" : "app_control's answer when the named window isn't there. The arguments are the name given and the names of the windows there are.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "There is no window “%@”. There is: %@"
+            "value" : "There is no window “%@”. There are: %@"
           }
         },
         "ja" : {

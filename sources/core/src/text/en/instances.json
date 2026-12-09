@@ -11,6 +11,7 @@
   "instances.create.unkeyed": "The elements of {at} have no primary key, so an element is made by the place it goes in (e.g. {at}[0])",
   "instances.create.valueDiffers": "The value of {path} is not the path's value (it comes from the path and may be left out)",
   "instances.create.valueNeeded": "Write the value to put at {path} in value",
+  "instances.default.onWhen": "A union field whose member the field {field} of the same shape picks (when) takes no default",
   "instances.held.bareValues": "The elements of {base} are plain values, so pick one with [=value] or an index",
   "instances.held.hasFields": "The elements of {base} have fields ({names}), so pick one with [field=value] or an index",
   "instances.held.noField": "The elements of {base} have no field \"{key}\" (fields: {names})",
@@ -44,7 +45,13 @@
   "instances.write.noCard": "There is no such card",
   "instances.write.noValue": "{at} has no value",
   "instances.write.notObject": "The value of {full}.{inner} is not an object, so nothing can be written inside it (write {full}.{inner} first)",
+  "instances.wrong.aboveMaximum": "Greater than {maximum} ({maximum} or less)",
+  "instances.wrong.belowMinimum": "Less than {minimum} ({minimum} or more)",
+  "instances.wrong.memberMiss": "In {name}, {at}: {why}",
+  "instances.wrong.memberMissHere": "In {name}: {why}",
   "instances.wrong.noField": "The shape has no such field",
+  "instances.wrong.noMember": "Fits none of the union's members ({names})",
+  "instances.wrong.noTag": "The tag {tag} needs {values}",
   "instances.wrong.notArray": "Not an array",
   "instances.wrong.notBool": "Not true or false",
   "instances.wrong.notDate": "Not a date string (YYYY-MM-DD)",
@@ -62,5 +69,9 @@
   "instances.wrong.nullNotAllowed": "null cannot be written (null is not allowed)",
   "instances.wrong.outOfBranch": "Cannot be written when {d} is {branch}",
   "instances.wrong.outOfNoBranch": "Cannot be written when {d} is not set",
-  "instances.wrong.pattern": "{value} does not match pattern {written}"
+  "instances.wrong.pattern": "{value} does not match pattern {written}",
+  "instances.wrong.tooFew": "An array of fewer than {count} elements ({count} or more)",
+  "instances.wrong.tooLong": "Longer than {count} characters ({count} or fewer)",
+  "instances.wrong.tooMany": "An array of more than {count} elements ({count} or fewer)",
+  "instances.wrong.tooShort": "Shorter than {count} characters ({count} or more)"
 }

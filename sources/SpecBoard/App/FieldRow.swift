@@ -174,8 +174,28 @@ struct FieldRow: View {
 
     @ViewBuilder
     private var typeChip: some View {
+        // A union: every member, each its own way there.
+        if field.type.isRef, field.union != nil {
+            let members = field.shapeIds.compactMap { model.card(through: $0) }
+            HStack(spacing: 0) {
+                Text("→").font(.app(10, design: .monospaced)).foregroundStyle(Color(nsColor: theme.brass))
+                ForEach(Array(members.enumerated()), id: \.offset) { index, other in
+                    if index > 0 {
+                        Text(" | ").font(.app(10, design: .monospaced)).foregroundStyle(.secondary)
+                    }
+                    Button { onNavigate(other.id) } label: {
+                        Text(other.name)
+                            .font(.app(10, design: .monospaced))
+                            .foregroundStyle(Color(nsColor: theme.brass))
+                    }
+                    .buttonStyle(.plain)
+                }
+                if field.isArray {
+                    Text("[]").font(.app(10, design: .monospaced)).foregroundStyle(Color(nsColor: theme.brass))
+                }
+            }
         // Written through a card ghost, it holds the ghost's id: the card it leads to.
-        if field.type.isRef, let target = field.embeds, let other = model.card(through: target) {
+        } else if field.type.isRef, let target = field.embeds, let other = model.card(through: target) {
             Button { onNavigate(other.id) } label: {
                 Text((other.id == schemaId ? "↺" : "→") + other.name
                      + (field.isArray ? "[]" : ""))
@@ -203,12 +223,42 @@ struct FieldRow: View {
             if let constValue = field.constValue, !constValue.isNull {
                 badge("= \(constValue.display)")
             }
+            ForEach(Self.constraintBadges(field), id: \.self) { badge($0) }
             if !field.rules.isEmpty { badge("\(BuiltinWords.recordField("rules")) \(field.rules.count)") }
             // What its lines point at besides what it embeds (the core's `relations`).
             let pointing = model.detail?.relations.filter { $0.fieldId == field.id && $0.line != Line.embed }.count ?? 0
             if pointing > 0 { badge("→ \(pointing)") }
             if !field.variants.isEmpty { badge(field.variants.joined(separator: ",")) }
             if let also = field.also, !also.isEmpty { badge("\(BuiltinWords.recordField("also")): \(also.joined(separator: ","))") }
+        }
+    }
+
+    /// The badges of what a field's values are held to besides its type: its default, its range, how many
+    /// elements its array has and how long its text is.
+    static func constraintBadges(_ field: FieldNode) -> [String] {
+        var out: [String] = []
+        if let value = field.defaultValue, !value.isNull {
+            out.append(L10n[.CardEditor.badgeDefault(value.jsonText)])
+        }
+        if let range = span(field.minimum.map(\.display), field.maximum.map(\.display)) {
+            out.append(range)
+        }
+        if let count = span(field.minItems.map(String.init), field.maxItems.map(String.init)) {
+            out.append(L10n[.CardEditor.badgeItems(count)])
+        }
+        if let length = span(field.minLength.map(String.init), field.maxLength.map(String.init)) {
+            out.append(L10n[.CardEditor.badgeLength(length)])
+        }
+        return out
+    }
+
+    /// A lowest and a highest as a badge says them: `1–65535`, `≥1` or `≤253`; nil for neither.
+    private static func span(_ low: String?, _ high: String?) -> String? {
+        switch (low, high) {
+        case let (low?, high?): "\(low)–\(high)"
+        case let (low?, nil): "≥\(low)"
+        case let (nil, high?): "≤\(high)"
+        case (nil, nil): nil
         }
     }
 

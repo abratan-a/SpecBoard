@@ -93,8 +93,9 @@ fn room(family: &str, name: &str) -> usize {
         ("tools", "app_control") => 3_200,
         ("tools", _) => 3_000,
         ("kinds", "ghost") => 3_500,
-        // A record's shape says how data of it is drawn as a list (`face`), key by key.
-        ("kinds", "entity" | "value") => 3_400,
+        // A record's shape says how data of it is drawn as a list (`face`), key by key, and a field's
+        // default, range, length and count and an entity's indexes.
+        ("kinds", "entity" | "value") => 4_400,
         // A data card's element is made by its path too.
         ("kinds", "instance") => 2_800,
         // The flow's nodes and how they are joined, dispatched to and waited at, and made in a batch;
@@ -260,16 +261,29 @@ fn the_way_of_working_is_a_topic_the_instructions_name() {
         let said = mcp::guide(Some("sdd")).unwrap().text();
         for named in [
             "about: board",
+            "about: spec",
             "about: flow",
             "about: connections",
+            "about: ownKinds",
+            "testedBy",
             "as: context",
+            "as: markdown",
             "implementedBy",
+            "export_read",
+            "targetdir",
             "branch_merge",
             "op: finish",
-            "targetdir",
-            "about: ownKinds",
         ] {
             assert!(said.contains(named), "{lang}: {named}");
+        }
+        // The spec kind writes the scenarios: no Given in a structdoc's item, no line kind made for
+        // the tests.
+        for stale in [
+            "structdoc の項目に Given",
+            "structdoc items with Given",
+            "kind_create",
+        ] {
+            assert!(!said.contains(stale), "{lang}: {stale}");
         }
         if *lang == "en" {
             assert!(!specboard_core::text::has_japanese(&said), "{said}");

@@ -51,8 +51,19 @@ nonisolated enum AgentDeploy {
     }
 
     /// The agent this app carries for Linux on x86_64, among its resources: an ELF is not code that can
-    /// be signed, so it is not beside the executable; the app's signature seals it all the same.
-    static let linuxName = "specboard-agent-linux-x86_64"
+    /// be signed, so it is not beside the executable; the app's signature seals it all the same. Gzipped,
+    /// and sent so; the digest of the agent itself beside it (`linuxDigestName`).
+    static let linuxName = "specboard-agent-linux-x86_64.gz"
+    static let linuxDigestName = "specboard-agent-linux-x86_64.sha256"
+
+    /// What is sent to a host: the agent as the app carries it, and the digest of the agent itself — what the
+    /// one already on the host is compared with.
+    struct Carrying {
+        var data: Data
+        var digest: String
+        /// Unpacked on the host as it arrives (`gzip -dc`).
+        var gzipped = false
+    }
 
     /// The agent this app carries for a kind of host; nil in a build without it.
     static func bundled(_ carried: Carried, _ bundle: Bundle = .main) -> URL? {
@@ -64,7 +75,7 @@ nonisolated enum AgentDeploy {
 
     /// The agent this app carries for the host at the other end: asked what it is (`uname -s -m`),
     /// read only. Throws when the host cannot be asked, or is one it carries none for.
-    static func agent(for ssh: SSH, bundle: Bundle = .main) throws -> Data {
+    static func agent(for ssh: SSH, bundle: Bundle = .main) throws -> Carrying {
         let language = Language.current
         let system = ssh.exec("uname -s -m")
         guard system.ok else {
@@ -77,7 +88,13 @@ nonisolated enum AgentDeploy {
         guard let url = bundled(carried, bundle), let agent = try? Data(contentsOf: url) else {
             throw Failure(L10n.text(.Places.errorAgentMissing(carried.label), in: language))
         }
-        return agent
+        guard carried == .linuxX86_64 else { return Carrying(data: agent, digest: digest(agent)) }
+        guard let said = bundle.url(forResource: linuxDigestName, withExtension: nil)
+                .flatMap({ try? String(contentsOf: $0, encoding: .utf8) })?
+                .split(whereSeparator: \.isWhitespace).first.map(String.init), said.count == 64 else {
+            throw Failure(L10n.text(.Places.errorAgentMissing(carried.label), in: language))
+        }
+        return Carrying(data: agent, digest: said, gzipped: true)
     }
 
     /// A file's sha256 on the host, as `sha256sum` prints it there, else `shasum` (a Linux may have
@@ -113,16 +130,14 @@ nonisolated enum AgentDeploy {
 
     /// Puts the agent (the one for the host: `agent(for:)`) on the host unless the same one is already
     /// there, and lets older builds' go (`pruneCommand`). Throws what kept it from being put there.
-    static func place(_ ssh: SSH, agent: Data, version: String, under root: String = home) throws {
+    static func place(_ ssh: SSH, agent: Carrying, version: String, under root: String = home) throws {
         let path = remotePath(version, under: root)
-        let wanted = digest(agent)
+        let wanted = agent.digest
         let there = ssh.exec("\(digestCommand(path)) 2>/dev/null")
         // Put there unless the one there is the one this app carries.
         if !(there.ok && there.out.split(separator: " ").first.map(String.init) == wanted) {
             let directory = "\(root)/\(version)"
-            // Under a name of its own until it is known whole, so a copy cut short is never run.
-            let sent = ssh.exec("umask 077; mkdir -p \"\(directory)\" && cat > \"\(directory)/.incoming\""
-                                + " && \(digestCommand("\(directory)/.incoming"))", data: agent)
+            let sent = ssh.exec(receiveCommand(directory: directory, gzipped: agent.gzipped), data: agent.data)
             guard sent.ok, sent.out.split(separator: " ").first.map(String.init) == wanted else {
                 let why = sent.error.isEmpty ? L10n.text(.Places.errorArrivedDiffers, in: Language.current) : sent.error
                 throw Failure(L10n.text(.Places.errorCantPlace(why), in: Language.current))
@@ -131,6 +146,14 @@ nonisolated enum AgentDeploy {
             guard named.ok else { throw Failure(L10n.text(.Places.errorCantPlace(named.error), in: Language.current)) }
         }
         _ = ssh.exec(pruneCommand(version, under: root))
+    }
+
+    /// What the host runs to take the agent sent on its standard input (`gzipped`: unpacked as it arrives):
+    /// written under a name of its own (`.incoming`) until it is known whole, so a copy cut short is never
+    /// run, and the sha256 of what was written printed.
+    static func receiveCommand(directory: String, gzipped: Bool) -> String {
+        "umask 077; mkdir -p \"\(directory)\" && \(gzipped ? "gzip -dc" : "cat") > \"\(directory)/.incoming\""
+            + " && \(digestCommand("\(directory)/.incoming"))"
     }
 
     /// What lets the agents of builds before this one go: only folders that hold an agent, named

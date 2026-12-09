@@ -185,8 +185,10 @@ pub(crate) fn create_field(
             .collect());
     }
     super::update::require_new_rules(tx, scope, &doc).map_err(fail)?;
+    let held_before = super::held::before(tx, scope, &doc).map_err(fail)?;
     tx.put_card(&scope.project, &scope.tree, &doc)
         .map_err(fail)?;
+    super::held::require_held(tx, scope, &doc, held_before.as_ref()).map_err(fail)?;
     tx.line(
         &scope.project,
         &scope.tree,
@@ -251,11 +253,37 @@ fn field_changes(value: &Map<String, Value>) -> Vec<crate::text::Keyed> {
     for (key, label) in [
         ("description", keyed!("common.label.description")),
         ("const", keyed!("fields.changed.const")),
+    ] {
+        if value.contains_key(key) {
+            out.push(label);
+        }
+    }
+    out.extend(held_changes(value));
+    for (key, label) in [
         ("rules", keyed!("fields.changed.rules")),
         ("variants", keyed!("fields.changed.variants")),
         ("also", keyed!("fields.changed.also")),
     ] {
         if value.contains_key(key) {
+            out.push(label);
+        }
+    }
+    out
+}
+
+/// What a write of a field's default, range, length and count is called in its history line: each
+/// once, however many of its keys are written.
+fn held_changes(value: &Map<String, Value>) -> Vec<crate::text::Keyed> {
+    let mut out = Vec::new();
+    if value.contains_key("default") {
+        out.push(keyed!("fields.changed.default"));
+    }
+    for ((low, high, _), label) in crate::kinds::HELD_PAIRS.into_iter().zip([
+        keyed!("fields.changed.range"),
+        keyed!("fields.changed.length"),
+        keyed!("fields.changed.items"),
+    ]) {
+        if value.contains_key(low) || value.contains_key(high) {
             out.push(label);
         }
     }
@@ -411,6 +439,17 @@ pub(crate) fn update_field(
             }
             changed.push(keyed!("fields.changed.const"));
         }
+        // A default, a range, a length and a count: each taken away by null.
+        for key in crate::kinds::HELD_KEYS {
+            if let Some(given) = value.get(key) {
+                if given.is_null() {
+                    fields.remove(key);
+                } else {
+                    fields.insert(key.into(), given.clone());
+                }
+            }
+        }
+        changed.extend(held_changes(value));
         for (key, label) in [
             ("rules", keyed!("fields.changed.rules")),
             ("variants", keyed!("fields.changed.variants")),
@@ -440,8 +479,11 @@ pub(crate) fn update_field(
     if changed.is_empty() {
         return field_row(tx, scope, path).map_err(fail);
     }
+    let held_before = super::held::before(tx, scope, &doc).map_err(fail)?;
     tx.put_card(&scope.project, &scope.tree, &doc)
         .map_err(fail)?;
+    super::held::require_held(tx, scope, &doc, held_before.as_ref()).map_err(fail)?;
+    super::unions::require_no_variants(tx, scope, &doc).map_err(fail)?;
     if renamed.is_some() {
         let rewritten =
             super::follow::follow(tx, scope, &before.was(), &Default::default()).map_err(fail)?;
@@ -495,6 +537,14 @@ pub(crate) fn delete_field(tx: &mut Tx, scope: &Scope, path: &str) -> Result<Val
     let card_id = card.id.clone();
     let line = keyed!("fields.line.deleted", card = card.name, name = field.name);
     let name = field.name.clone();
+    // What the card names that its fields led to: an index's, a rule's.
+    let unresolved_before: std::collections::HashSet<String> =
+        super::check::problems(&project, card)
+            .iter()
+            .map(|(b, _)| super::update::unresolved_key(&card_id, b))
+            .collect();
+    drop(project);
+    drop(seen);
     let mut docs = scope.docs(tx).map_err(fail)?;
     let mut doc = docs
         .remove(&card_id)
@@ -528,5 +578,7 @@ pub(crate) fn delete_field(tx: &mut Tx, scope: &Scope, path: &str) -> Result<Val
     let mut out = Map::new();
     out.insert("deleted".into(), full.into());
     out.insert("fieldCount".into(), count(&gone).into());
-    Ok(Value::Object(out))
+    let warnings =
+        super::update::path_warnings(tx, scope, &card_id, &unresolved_before).map_err(fail)?;
+    Ok(super::warned(Value::Object(out), &warnings))
 }

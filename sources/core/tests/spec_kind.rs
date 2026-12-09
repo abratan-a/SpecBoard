@@ -215,6 +215,169 @@ fn a_spec_is_markdown_as_the_spec_documents_are() {
     assert!(!markdown.contains("## ねらい"), "{markdown}");
 }
 
+/// The sample project with a definition section `Tests` holding the shape of a test file and its
+/// data card `Tests:Suite` of the tests `adds_one` and `removes_one`.
+fn with_suite(core: &Core) {
+    let mut tree = ok(core, "project_read", json!({}))["projectTree"].clone();
+    tree["main_sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type": "definition", "name": "Tests"}));
+    ok(
+        core,
+        "project_update",
+        json!({"value": {"project_tree": tree}}),
+    );
+    ok(
+        core,
+        "card_create",
+        json!({"value": {
+            "Tests:Case": {"kind": "value", "fields": [{"name": "name", "type": "string", "primaryKey": true}]},
+            "Tests:File": {"kind": "entity", "fields": [{"name": "tests", "type": "string", "array": true}],
+                "connections": [{"line": "embed", "from": "tests", "to": "Tests:Case"}]}
+        }}),
+    );
+    ok(
+        core,
+        "card_create",
+        json!({"target": "Tests:Suite", "value": {"kind": "instance", "of": "Tests:File",
+            "data": {"tests": [{"name": "adds_one"}, {"name": "removes_one"}]}}}),
+    );
+}
+
+#[test]
+fn a_specs_markdown_names_the_tests_that_check_each_scenario() {
+    let core = core();
+    lines(&core);
+    with_suite(&core);
+    ok(
+        &core,
+        "card_update",
+        json!({"target": "Docs:Lines", "value": {"connections": {"add": [
+            {"line": "testedBy", "from": "addRemove", "to": "Tests:Suite", "at": "tests[name=adds_one]"},
+            {"line": "testedBy", "from": "addRemove", "to": "Tests:Suite", "at": "tests[name=removes_one]"},
+            {"line": "testedBy", "to": "Tests:Suite"}]}}}),
+    );
+    let read = ok(
+        &core,
+        "card_read",
+        json!({"target": "Docs:Lines", "value": {"as": "markdown"}}),
+    );
+    let markdown = read["markdown"].as_str().unwrap().to_string();
+    let written = ok(
+        &core,
+        "export_read",
+        json!({"targetdir": "[default]", "target": "docs", "value": {"files": ["notes/Lines.md"]}}),
+    )["files"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for said in [&markdown, &written] {
+        // The tests a scenario's lines go to, at its end; those of the card's head under what it
+        // says, before the scenarios.
+        for wanted in [
+            "を見る\n\n確かめるテスト（全部の Scenario）: `Tests:Suite`\n\n",
+            "- **And** ほかはそのまま\n\n確かめるテスト: `Tests:Suite.tests[name=adds_one]`、`Tests:Suite.tests[name=removes_one]`\n\n",
+        ] {
+            assert!(said.contains(wanted), "wanted「{wanted}」:\n{said}");
+        }
+        // A scenario no line goes from says none.
+        assert_eq!(said.matches("確かめるテスト: ").count(), 1, "{said}");
+    }
+    // In English, as the rest of what is written out.
+    ok(
+        &core,
+        "project_update",
+        json!({"value": {"exportLanguage": "en"}}),
+    );
+    let read = ok(
+        &core,
+        "card_read",
+        json!({"target": "Docs:Lines", "value": {"as": "markdown"}}),
+    );
+    let markdown = read["markdown"].as_str().unwrap();
+    for wanted in [
+        "Tested by (every scenario): `Tests:Suite`",
+        "Tested by: `Tests:Suite.tests[name=adds_one]`, `Tests:Suite.tests[name=removes_one]`",
+    ] {
+        assert!(markdown.contains(wanted), "wanted「{wanted}」:\n{markdown}");
+    }
+}
+
+#[test]
+fn a_rule_no_scenario_or_test_points_at_is_inspected() {
+    let core = core();
+    ok(
+        &core,
+        "card_create",
+        json!({"value": {
+            "Docs:Rules": {"kind": "structdoc", "rows": [
+                {"name": "overlap", "kind": "item", "heading": "重なり", "rows": [
+                    {"name": "definition", "kind": "text", "body": "同じ部屋で時間が重なる予約"},
+                    {"name": "whenChecked", "kind": "text", "body": "仮か確定の予約の枠を変えたときに見る"},
+                    {"name": "matrix", "kind": "table", "columns": ["前", "後"], "cells": [["仮", "確定"]]}
+                ]},
+                {"name": "time", "kind": "item", "heading": "時刻", "rows": [
+                    {"name": "format", "kind": "text", "body": "ISO 8601"}
+                ]}
+            ]},
+            "Docs:Booking": {"kind": "spec", "label": "予約", "about": "時刻は [[Docs:Rules.time.format]]",
+                "scenarios": [{"name": "move", "heading": "枠を動かす", "steps": [
+                    {"given": "[[Docs:Rules.overlap.definition]] の予約がある"},
+                    {"then": "断られる"}]}]},
+            "Charts:Change": {"kind": "flow", "connections": [{"line": "rules", "to": "Docs:Rules", "at": "overlap"}]},
+            "Charts:Change.start": {"kind": "begin", "trigger": "manual", "connections": [{"line": "next", "to": "done"}]},
+            "Charts:Change.done": {"kind": "end", "outcome": "success"},
+            "Charts:Pay": {"kind": "flow", "connections": [{"line": "rules", "to": "Docs:Rules"}]},
+            "Charts:Pay.start": {"kind": "begin", "trigger": "manual", "connections": [{"line": "next", "to": "done"}]},
+            "Charts:Pay.done": {"kind": "end", "outcome": "success"}
+        }}),
+    );
+    let uncovered = |core: &Core| -> Vec<(String, String, bool)> {
+        checked(core, "main")["uncoveredRules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|i| {
+                (
+                    i["at"].as_str().unwrap().to_string(),
+                    i["problem"].as_str().unwrap().to_string(),
+                    i["kind"] == "info",
+                )
+            })
+            .collect()
+    };
+    let problem = "どの Scenario からも指されず、確かめるテスト（testedBy）の線もありません";
+    let said = |paths: &[&str]| -> Vec<(String, String, bool)> {
+        paths
+            .iter()
+            .map(|p| (p.to_string(), problem.to_string(), true))
+            .collect()
+    };
+    // The story's links are no scenario's.
+    assert_eq!(
+        uncovered(&core),
+        said(&[
+            "Docs:Rules.overlap.whenChecked",
+            "Docs:Rules.overlap.matrix",
+            "Docs:Rules.time.format"
+        ])
+    );
+    // A scenario's note naming the item covers every row in it; a line of a test, the row.
+    ok(
+        &core,
+        "card_update",
+        json!({"target": "Docs:Booking.move", "value": {"note": "[[Docs:Rules.time]] のとおり"}}),
+    );
+    ok(
+        &core,
+        "card_update",
+        json!({"target": "Docs:Rules", "value": {"connections": {"add": [
+            {"line": "testedBy", "from": "overlap.whenChecked", "to": "Docs:Booking"}]}}}),
+    );
+    assert_eq!(uncovered(&core), said(&["Docs:Rules.overlap.matrix"]));
+}
+
 #[test]
 fn a_scenario_without_a_test_is_inspected() {
     let core = core();
@@ -549,4 +712,47 @@ fn a_scenarios_steps_are_found_by_query() {
         wheres.iter().any(|w| w == "scenarios[0].steps[1].when"),
         "{found}"
     );
+}
+
+#[test]
+fn a_quoted_scenarios_tests_are_said_in_its_markdown_and_counted_by_the_inspection() {
+    let core = core();
+    ok(
+        &core,
+        "card_create",
+        json!({"value": {
+            "Docs:LinesTest": {"kind": "note", "body": "線のテスト"},
+            "Docs:Quoted": {"kind": "spec", "label": "名前を囲む Scenario", "scenarios": [
+                {"name": "add remove", "heading": "足し外し", "steps": [{"when": "足す"}, {"then": "1 本"}]},
+                {"name": "held.toKinds", "heading": "種類", "steps": [{"when": "note から"}, {"then": "断られる"}]},
+                {"name": "plain", "heading": "ふつう", "steps": [{"when": "x"}, {"then": "y"}]}]}
+        }}),
+    );
+    ok(
+        &core,
+        "card_update",
+        json!({"target": "Docs:Quoted", "value": {"connections": {"add": [
+            {"line": "testedBy", "from": "'add remove'", "to": "Docs:LinesTest"},
+            {"line": "testedBy", "from": "'held.toKinds'", "to": "Docs:LinesTest"},
+            {"line": "testedBy", "from": "plain", "to": "Docs:LinesTest"}]}}}),
+    );
+    let read = ok(
+        &core,
+        "card_read",
+        json!({"target": "Docs:Quoted", "value": {"as": "markdown"}}),
+    );
+    let markdown = read["markdown"].as_str().unwrap();
+    assert_eq!(
+        markdown.matches("確かめるテスト: `Docs:LinesTest`").count(),
+        3,
+        "{markdown}"
+    );
+    let untested: Vec<String> = checked(&core, "main")["untestedScenarios"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|i| i["at"].as_str().unwrap().to_string())
+        .filter(|at| at.starts_with("Docs:Quoted"))
+        .collect();
+    assert!(untested.is_empty(), "{untested:?}");
 }

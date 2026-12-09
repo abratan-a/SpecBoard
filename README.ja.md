@@ -49,6 +49,23 @@ MCP に応答するのはアプリのウィンドウではなく、**エージ�
 エージェントはホストの `127.0.0.1` だけで待ち受け（既定のポートは 8787）、キーの無いリクエストを拒否します。ほかのツールの
 使い方は、ツール `guide` がエージェントに説明します。
 
+## ほかの言語の型
+
+SpecBoard が自分で書くのは TypeScript・Zod・JSON Schema です。ほかの言語は、形を JSON Schema でエクスポートし（名前が `.json` で
+終わるエクスポートのファイル）、そのファイルを [quicktype](https://github.com/glideapps/quicktype) に渡します。
+
+```
+npx quicktype --src-lang schema 'types.schema.json#/$defs/' --lang swift --out Types.swift
+```
+
+`#/$defs/` で、ファイルの中の entity・value・enum ごとに型ができます。必須と省略可・enum・固定の値・配列・`null`・日付は型に
+入ります。できた型に入らないもの:
+
+- いくつかの形のどれかを取るフィールドは、全部の形のフィールドを持つ 1 つの型になります。どの形かは、形を見分けるフィールドを
+  読んで知ります。SpecBoard の TypeScript と Zod は形を分けたまま書きます。
+- 既定値・範囲・長さ・個数。データは同じ JSON Schema のファイルでバリデータにかけて確かめます。
+- 型が `json` のフィールドは、その言語の「どんな JSON でも」の型になります。
+
 ## ソースからビルドする
 
 要るもの:

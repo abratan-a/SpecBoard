@@ -554,7 +554,7 @@
       }
     },
     "keys.intro" : {
-      "comment" : "Explanation at the top of the access keys page.",
+      "comment" : "Explanation of the access keys page, in the (i) beside Create key.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -567,6 +567,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "MCP で接続するには、エージェントをインストールしたホストでアクセスキーが要ります。開発のセッション（プロジェクト）ごとに 1 本作り、触れるプロジェクトを決めます。公開のプロジェクトは、どのキーからも読めます。"
+          }
+        }
+      }
+    },
+    "keys.introThisMac" : {
+      "comment" : "Explanation of the access keys page of this Mac's own agent, in the (i) beside Create key.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To connect over MCP, AI sessions on this Mac need an access key. Make one key for each development session (project) and decide which projects it may touch. Public projects can be read with any key."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MCP で接続するには、この Mac の AI のセッションにアクセスキーが要ります。開発のセッション（プロジェクト）ごとに 1 本作り、触れるプロジェクトを決めます。公開のプロジェクトは、どのキーからも読めます。"
           }
         }
       }
@@ -716,7 +734,7 @@
       }
     },
     "keys.placeNote" : {
-      "comment" : "Note under the explanation on the access keys page; the argument is the agent's MCP port.",
+      "comment" : "Note after the explanation in the (i) of the access keys page; the argument is the agent's MCP port.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -729,6 +747,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このエージェントのプロジェクトのキー。そのホストの AI は、エージェントが自分で待ち受ける MCP（127.0.0.1:%@）に、このキーで接続します。"
+          }
+        }
+      }
+    },
+    "keys.placeNoteThisMac" : {
+      "comment" : "Note after the explanation in the (i) of the access keys page of this Mac's own agent; the argument is the agent's MCP port.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keys for this Mac's projects. AI sessions on this Mac connect with one of these keys to the MCP the agent receives (127.0.0.1:%@)."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この Mac のプロジェクトのキー。この Mac の AI のセッションは、エージェントが待ち受ける MCP（127.0.0.1:%@）に、このキーで接続します。"
           }
         }
       }

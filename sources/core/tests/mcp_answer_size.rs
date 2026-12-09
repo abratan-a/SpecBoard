@@ -100,8 +100,8 @@ fn a_card_list_is_read_page_by_page_to_its_end() {
     let first = mcp(&core, "card_list", json!({"project": LARGE}));
     assert_eq!(first["truncated"], true);
     assert_eq!(first["matched"], all.len());
-    assert_eq!(first["returned"], 20);
-    assert_eq!(first["next"], first["cards"][19]["path"]);
+    assert_eq!(first["returned"], 100);
+    assert_eq!(first["next"], first["cards"][99]["path"]);
     for limit in [20, 50, 200] {
         let read = pages(
             &core,
@@ -126,7 +126,11 @@ fn a_card_list_read_on_while_another_writes_misses_none_it_had() {
             json!({"project": LARGE, "value": {"limit": 200}}),
         )["cards"],
     );
-    let first = mcp(&core, "card_list", json!({"project": LARGE}));
+    let first = mcp(
+        &core,
+        "card_list",
+        json!({"project": LARGE, "value": {"limit": 20}}),
+    );
     let mut read = paths_of(&first["cards"]);
     // Between the calls: one read is let go, one not yet read is let go, one is made.
     let (gone_read, gone_ahead) = (all[3].clone(), all[40].clone());
@@ -146,7 +150,7 @@ fn a_card_list_read_on_while_another_writes_misses_none_it_had() {
     let rest = pages(
         &core,
         "card_list",
-        json!({"project": LARGE, "value": {"after": first["next"]}}),
+        json!({"project": LARGE, "value": {"after": first["next"], "limit": 20}}),
     );
     read.extend(paths_of(&Value::Array(joined(&rest, "cards"))));
     for path in &all {
@@ -231,7 +235,7 @@ fn a_list_stops_at_the_characters_an_answer_is_given_in() {
     let first = mcp_text(
         &core,
         "card_list",
-        json!({"project": SAMPLE, "value": {"section": "Docs", "kind": "note"}}),
+        json!({"project": SAMPLE, "value": {"section": "Docs", "kind": "note", "include": ["fields"]}}),
     );
     assert!(first.chars().count() < 41_000, "{}", first.chars().count());
     let first: Value = serde_json::from_str(&first).unwrap();
@@ -240,7 +244,7 @@ fn a_list_stops_at_the_characters_an_answer_is_given_in() {
     let read = pages(
         &core,
         "card_list",
-        json!({"project": SAMPLE, "value": {"section": "Docs", "kind": "note"}}),
+        json!({"project": SAMPLE, "value": {"section": "Docs", "kind": "note", "include": ["fields"]}}),
     );
     assert_eq!(joined(&read, "cards").len(), 12);
     // A note's body in the list, as card_read gives it: its first lines.
@@ -254,7 +258,7 @@ fn a_list_stops_at_the_characters_an_answer_is_given_in() {
         &pages(
             &core,
             "card_list",
-            json!({"project": SAMPLE, "value": {"section": "Docs", "kind": "note"}}),
+            json!({"project": SAMPLE, "value": {"section": "Docs", "kind": "note", "include": ["fields"]}}),
         ),
         "cards",
     );
@@ -269,8 +273,8 @@ fn the_window_reads_lists_and_bodies_whole() {
     let core = core();
     // card_list: its count, not cut by characters, and read on from where it left off when asked.
     let listed = screen(&core, "card_list", json!({"project": LARGE}));
-    assert_eq!(listed["cards"].as_array().unwrap().len(), 20);
-    let last = listed["cards"][19]["path"].clone();
+    assert_eq!(listed["cards"].as_array().unwrap().len(), 100);
+    let last = listed["cards"][99]["path"].clone();
     assert_eq!(listed["next"], last, "{listed:?}");
     let more = screen(
         &core,
@@ -611,8 +615,8 @@ fn a_flow_read_as_markdown_is_cut_as_a_body_is_and_read_on_with_lines() {
         "Charts/Shop:Long.start".into(),
         json!({"kind": "begin", "trigger": "manual", "connections": [{"line": "next", "to": "n0"}]}),
     );
-    for i in 0..80 {
-        let next = if i == 79 {
+    for i in 0..210 {
+        let next = if i == 209 {
             "end".to_string()
         } else {
             format!("n{}", i + 1)
@@ -921,9 +925,13 @@ fn the_window_is_answered_a_changed_table_with_all_its_rows() {
     assert_eq!(said["cells"][3][1], "直した");
 }
 
-/// What a card list gives of a card when `include` names nothing: what the card holds itself.
+/// What a card list gives of a card when `include` names nothing: its head and what it sums up to.
 fn bare_of_the_rest(card: &Value) {
     for key in [
+        "fields",
+        "body",
+        "connections",
+        "refersTo",
         "topLeft",
         "bottomRight",
         "usedBy",
@@ -935,40 +943,44 @@ fn bare_of_the_rest(card: &Value) {
     }
 }
 
+/// The card at `path` in a list's answer.
+fn listed<'a>(answer: &'a Value, path: &str) -> &'a Value {
+    answer["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["path"] == path)
+        .unwrap_or_else(|| panic!("{path}: {answer}"))
+}
+
 #[test]
-fn a_card_list_gives_what_each_card_holds_itself_and_the_rest_when_named() {
+fn a_card_list_gives_each_cards_head_and_the_rest_when_named() {
     let core = sample();
-    let listed = mcp(
+    mcp(
+        &core,
+        "card_update",
+        json!({"project": SAMPLE, "branch": "_project_board_", "target": "Goals:Ship", "value": {"body": "出す順"}}),
+    );
+    let listed_all = mcp(
         &core,
         "card_list",
         json!({"project": SAMPLE, "value": {"limit": 200}}),
     );
-    let cards = listed["cards"].as_array().unwrap();
+    let cards = listed_all["cards"].as_array().unwrap();
     assert!(!cards.is_empty());
     cards.iter().for_each(bare_of_the_rest);
-    let customer = cards
-        .iter()
-        .find(|c| c["path"] == "Schemas:Customer")
-        .unwrap();
-    assert!(customer.get("fields").is_some(), "{customer}");
-    let order = cards
-        .iter()
-        .find(|c| c["path"] == "Schemas/Ordering:Order")
-        .unwrap();
-    assert!(order.get("refersTo").is_some(), "{order}");
-    // Nothing included: each card's path, kind and label only.
-    let bare = mcp(
-        &core,
-        "card_list",
-        json!({"project": SAMPLE, "value": {"limit": 200, "include": []}}),
+    assert!(
+        listed(&listed_all, "Schemas:Customer")
+            .get("fieldCount")
+            .is_some(),
+        "{listed_all}"
     );
-    let customer = bare["cards"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["path"] == "Schemas:Customer")
-        .unwrap();
-    assert!(customer.get("fields").is_none(), "{customer}");
+    assert!(
+        listed(&listed_all, "Schemas:Status")
+            .get("valueCount")
+            .is_some(),
+        "{listed_all}"
+    );
     // The window lists the same.
     let window = screen(
         &core,
@@ -986,23 +998,75 @@ fn a_card_list_gives_what_each_card_holds_itself_and_the_rest_when_named() {
         "card_list",
         json!({"project": SAMPLE, "value": {"section": "Schemas", "include": ["at", "used_by", "ref_by"]}}),
     );
-    let cards = named["cards"].as_array().unwrap();
-    let customer = cards
-        .iter()
-        .find(|c| c["path"] == "Schemas:Customer")
-        .unwrap();
+    let customer = listed(&named, "Schemas:Customer");
     assert!(customer.get("topLeft").is_some(), "{customer}");
     assert!(customer.get("bottomRight").is_some(), "{customer}");
     assert!(customer.get("referencedBy").is_some(), "{customer}");
     assert!(customer.get("fields").is_none(), "{customer}");
-    // A card read is given every part still.
-    let read = mcp(
+    // What they hold and where their lines go, when they are named.
+    let held = mcp(
         &core,
-        "card_read",
-        json!({"project": SAMPLE, "target": "Schemas:Customer"}),
+        "card_list",
+        json!({"project": SAMPLE, "value": {"section": "Schemas", "recursive": true, "include": ["fields", "ref_to"]}}),
     );
-    assert!(read.get("topLeft").is_some(), "{read}");
-    assert!(read.get("referencedBy").is_some(), "{read}");
+    let customer = listed(&held, "Schemas:Customer");
+    assert!(customer.get("fields").is_some(), "{customer}");
+    let order = listed(&held, "Schemas/Ordering:Order");
+    assert!(order.get("refersTo").is_some(), "{order}");
+    // A goal says where it stands without its body.
+    let goals = mcp(
+        &core,
+        "card_list",
+        json!({"project": SAMPLE, "branch": "_project_board_", "value": {"kind": "goal"}}),
+    );
+    let ship = listed(&goals, "Goals:Ship");
+    assert_eq!(ship["status"], "inProgress", "{ship}");
+    assert_eq!(ship["progress"]["done"], 1, "{ship}");
+    assert_eq!(ship["progress"]["of"], 2, "{ship}");
+    assert!(ship.get("body").is_none(), "{ship}");
+}
+
+#[test]
+fn a_card_read_gives_what_the_card_holds_itself_and_the_rest_when_named() {
+    let core = sample();
+    mcp(
+        &core,
+        "card_update",
+        json!({"project": SAMPLE, "target": "Schemas:Customer", "value": {"description": "買う人"}}),
+    );
+    let read = |value: Value| {
+        mcp(
+            &core,
+            "card_read",
+            json!({"project": SAMPLE, "target": "Schemas:Customer", "value": value}),
+        )
+    };
+    let own = read(json!({}));
+    assert!(own.get("fields").is_some(), "{own}");
+    assert!(own.get("description").is_some(), "{own}");
+    for key in [
+        "topLeft",
+        "bottomRight",
+        "size",
+        "referencedBy",
+        "usedBy",
+        "mentionedBy",
+        "writtenTo",
+    ] {
+        assert!(own.get(key).is_none(), "{key}: {own}");
+    }
+    let named = read(json!({"include": ["at", "ref_by", "used_by"]}));
+    for key in ["topLeft", "bottomRight", "size", "referencedBy"] {
+        assert!(named.get(key).is_some(), "{key}: {named}");
+    }
+    assert!(named.get("fields").is_none(), "{named}");
+    let head = read(json!({"include": []}));
+    for key in ["path", "kind", "rev", "fieldCount"] {
+        assert!(head.get(key).is_some(), "{key}: {head}");
+    }
+    for key in ["fields", "description", "connections", "fromBoard"] {
+        assert!(head.get(key).is_none(), "{key}: {head}");
+    }
 }
 
 #[test]

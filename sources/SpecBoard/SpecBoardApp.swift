@@ -14,8 +14,9 @@ struct SpecBoardApp: App {
             ContentView()
                 .environment(\.locale, Language.shared.locale)
         }
-        // A `specboard://` link goes to the window there is (`ContentView`'s `onOpenURL`); a new
-        // one is made only when there is none.
+        // A `specboard://` link goes to a window there is (`ContentView`'s `onOpenURL`), which hands it to the
+        // app to open in the window that shows its project (`AppShared.openLink`); a new one is made only when
+        // there is none.
         .handlesExternalEvents(matching: ["*"])
         // No title bar: the nav panel reaches the top of the window, the
         // window's buttons over its first row, and the rows there are where the window is taken

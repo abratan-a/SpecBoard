@@ -709,6 +709,24 @@
         }
       }
     },
+    "notice.openProjectDeleted" : {
+      "comment" : "Notice in a window whose open project another window or another session deleted: the window goes back to the project list. The argument is the project's name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The project “%@” that was open was deleted"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開いていたプロジェクト「%@」は削除されました"
+          }
+        }
+      }
+    },
     "role.read" : {
       "comment" : "Card editor: a flow reads this path.",
       "extractionState" : "manual",

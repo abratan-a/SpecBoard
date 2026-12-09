@@ -378,16 +378,33 @@ impl Core {
         let Some(value) = bearer(headers) else {
             return Ok(false);
         };
+        // Not kept for the request's `caller`: the key may be revoked or its permits changed
+        // while the body is read, and the body is served as the key stands then.
+        Ok(self.find_caller(&digest(value))?.is_some())
+    }
+
+    /// The key whose value has the digest `digested`, as a caller, with when the store last noted
+    /// it used.
+    fn find_caller(&self, digested: &str) -> Result<Option<Found>, String> {
         let store = self.reading()?;
         store
             .conn
             .query_row(
-                "SELECT 1 FROM access_keys WHERE digest = ?",
-                [digest(value)],
-                |_| Ok(()),
+                "SELECT id, name, can_control, can_capture, can_create, used_at FROM access_keys WHERE digest = ?",
+                [digested],
+                |r| {
+                    Ok((
+                        Caller {
+                            key: r.get(0)?,
+                            name: r.get(1)?,
+                            permits: permits_of(r, 2)?,
+                            member: None,
+                        },
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()
-            .map(|found| found.is_some())
             .map_err(sql)
     }
 
@@ -399,51 +416,70 @@ impl Core {
         let Some(value) = bearer(headers) else {
             return Ok(None);
         };
-        let store = self.reading()?;
-        let found = store
-            .conn
-            .query_row(
-                "SELECT id, name, can_control, can_capture, can_create FROM access_keys WHERE digest = ?",
-                [digest(value)],
-                |r| {
-                    Ok(Caller {
-                        key: r.get(0)?,
-                        name: r.get(1)?,
-                        permits: permits_of(r, 2)?,
-                        member: None,
-                    })
-                },
-            )
-            .optional()
-            .map_err(sql)?;
-        drop(store);
-        if let Some(caller) = &found {
-            // Noted as used while the store is free; while a write holds it, once the write lets
-            // it go (`Locked`): a request does not wait for a write to be told who it is from.
-            match self.store.try_lock() {
-                Ok(store) => note_used(&store.conn, &caller.key),
-                Err(std::sync::TryLockError::Poisoned(e)) => {
-                    note_used(&e.into_inner().conn, &caller.key)
-                }
-                Err(std::sync::TryLockError::WouldBlock) => self
-                    .used
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(caller.key.clone()),
-            }
-        }
-        Ok(found)
+        let found = self.find_caller(&digest(value))?;
+        Ok(found.map(|(caller, stored)| {
+            self.used.note(&caller.key, stored.as_deref());
+            caller
+        }))
     }
 }
 
-/// A key noted as used, at most once a minute. Not being able to note it is no reason to turn the
-/// request away (`markUsed`).
-pub(crate) fn note_used(conn: &Connection, key: &str) {
-    let _ = conn.execute(
-        "UPDATE access_keys SET used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
-         WHERE id = ? AND (used_at IS NULL OR used_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds'))",
-        [key],
-    );
+/// A key found by the digest of its value, as a caller, with when the store last noted it used.
+type Found = (Caller, Option<String>);
+
+/// The keys used since the store last took their time of use, and when: held here, and written
+/// with the next write (`Used::write`). Writing it at once would change the store, and every
+/// reading kept of the store (`kept`) would be read again for it.
+#[derive(Default)]
+pub(crate) struct Used(std::sync::Mutex<std::collections::BTreeMap<String, String>>);
+
+impl Used {
+    /// The key `key` noted as used, at most once a minute (`stored`: when the store last noted
+    /// it). Not being able to note it is no reason to turn the request away (`markUsed`).
+    fn note(&self, key: &str, stored: Option<&str>) {
+        let now = std::time::SystemTime::now();
+        let stale = utc(now - std::time::Duration::from_secs(60));
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let last = held.get(key).map(String::as_str).or(stored);
+        if last.is_none_or(|at| at <= stale.as_str()) {
+            held.insert(key.to_string(), utc(now));
+        }
+    }
+
+    /// The times of use held, written to the store: with a write, which changes the store anyway.
+    pub(crate) fn write(&self, conn: &Connection) {
+        let held = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        for (key, at) in held {
+            let _ = conn.execute(
+                "UPDATE access_keys SET used_at = ? WHERE id = ?",
+                [&at, &key],
+            );
+        }
+    }
+}
+
+/// `at`, in UTC, as SQLite's `strftime('%Y-%m-%dT%H:%M:%fZ', …)` writes it.
+fn utc(at: std::time::SystemTime) -> String {
+    let since = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let secs = since.as_secs() as i64;
+    let millis = since.subsec_millis();
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Days to the civil date (Howard Hinnant's `civil_from_days`).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
 }
 
 // MARK: - Keys, grants and public projects
@@ -452,7 +488,7 @@ pub(crate) fn note_used(conn: &Connection, key: &str) {
 /// (`grants(keyId:)`).
 fn grants(conn: &Connection, key: &str) -> Result<HashMap<String, Level>, String> {
     let mut stmt = conn
-        .prepare("SELECT project_id, level FROM access_grants WHERE key_id = ?")
+        .prepare_cached("SELECT project_id, level FROM access_grants WHERE key_id = ?")
         .map_err(sql)?;
     let rows = stmt
         .query_map([key], |r| {
@@ -496,7 +532,7 @@ fn set_grant(
 /// The projects every key may read (`publicProjects`).
 fn public_projects(conn: &Connection) -> Result<Vec<String>, String> {
     let mut stmt = conn
-        .prepare("SELECT project_id FROM project_public ORDER BY project_id")
+        .prepare_cached("SELECT project_id FROM project_public ORDER BY project_id")
         .map_err(sql)?;
     stmt.query_map([], |r| r.get(0))
         .map_err(sql)?
@@ -528,7 +564,9 @@ pub(crate) struct Kept {
 
 pub(crate) fn kept(conn: &Connection, project: &str) -> Result<Kept, String> {
     let mut stmt = conn
-        .prepare("SELECT key_id, level FROM access_grants WHERE project_id = ? ORDER BY key_id")
+        .prepare_cached(
+            "SELECT key_id, level FROM access_grants WHERE project_id = ? ORDER BY key_id",
+        )
         .map_err(sql)?;
     let grants = stmt
         .query_map([project], |r| {
@@ -725,12 +763,14 @@ impl Core {
 
     fn access_request(&self, op: &str, request: &Value) -> Result<Value, String> {
         let mut store = self.lock();
+        // The times of use held are read with the keys.
+        self.used.write(&store.conn);
         let conn = &mut store.conn;
         match op {
             "access_keys" => {
                 let ids: Vec<String> = {
                     let mut stmt = conn
-                        .prepare("SELECT id FROM access_keys ORDER BY created_at, name")
+                        .prepare_cached("SELECT id FROM access_keys ORDER BY created_at, name")
                         .map_err(sql)?;
                     stmt.query_map([], |r| r.get(0))
                         .map_err(sql)?

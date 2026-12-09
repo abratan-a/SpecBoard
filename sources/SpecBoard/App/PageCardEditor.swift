@@ -33,6 +33,43 @@ struct PageCardEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
+            if let compared = model.compared(card.id) {
+                // Compared with main, read only: the page main has on the left, the branch's on the right.
+                CompareBand(model: model, card: card)
+                ComparedSides(model: model, compared: compared, form: form)
+            } else {
+                written
+            }
+        }
+        .onAppear { take() }
+        .onChange(of: card.id) { _, _ in
+            save()
+            take()
+        }
+        // Compared, it is read only: what was written so far is written first, as on leaving it.
+        .onChange(of: model.isComparing(card.id)) { _, now in
+            if now { save(force: true) }
+        }
+        .onChange(of: text) { _, newer in
+            // Written elsewhere (an AI's write, an undo): taken when nothing is being written here.
+            guard draftOf == card.id, draft == taken else { return }
+            draft = newer
+            taken = newer
+            shown = newer
+        }
+        .onChange(of: draft) { _, typed in
+            redrawLater()
+            if typed != taken { model.unsaved[card.id] = { save() } }
+        }
+        .onDisappear {
+            pause?.cancel()
+            save()
+            model.unsaved[card.id] = nil
+        }
+    }
+
+    /// The body written on the left and the page it draws on the right.
+    private var written: some View {
             HStack(spacing: 0) {
                 TextEditor(text: editable ? $draft : .constant(text))
                     .font(.app(13, design: .monospaced))
@@ -46,24 +83,6 @@ struct PageCardEditor: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }
-        .onAppear { take() }
-        .onChange(of: card.id) { _, _ in
-            save()
-            take()
-        }
-        .onChange(of: text) { _, newer in
-            // Written elsewhere (an AI's write, an undo): taken when nothing is being written here.
-            guard draftOf == card.id, draft == taken else { return }
-            draft = newer
-            taken = newer
-            shown = newer
-        }
-        .onChange(of: draft) { _, _ in redrawLater() }
-        .onDisappear {
-            pause?.cancel()
-            save()
-        }
     }
 
     private var header: some View {
@@ -106,8 +125,9 @@ struct PageCardEditor: View {
 
     /// The draft written as the body; refused, it stays as written here and the core's word is shown
     /// as any refusal is.
-    private func save() {
-        guard editable, let id = draftOf, let current = model.schema(id) else { return }
+    /// `force`: written though it has just turned read only, as it does when it is compared.
+    private func save(force: Bool = false) {
+        guard editable || (force && !model.isReadOnly), let id = draftOf, let current = model.schema(id) else { return }
         let before = current.facePage == nil ? current.body : current.facePageText
         guard before != draft else { return }
         if model.writePage(id, field: field, text: draft) == nil { taken = draft }

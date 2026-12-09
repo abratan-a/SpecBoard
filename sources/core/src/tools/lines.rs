@@ -11,7 +11,7 @@ use super::cards::{Resolver, Scope};
 use super::walk::{Place, walk};
 use crate::export::Project;
 use crate::kinds::{Base, FIELD_ROWS, INSTANCE, LineDef, LinePlace};
-use crate::model::Card;
+use crate::model::{Card, Connection};
 use crate::write::Tx;
 use serde_json::{Map, Value};
 
@@ -950,6 +950,7 @@ pub(crate) fn misfits(project: &Project, card: &Card) -> Vec<crate::text::Keyed>
             });
         }
     }
+    out.extend(super::unions::line_misfits(project, card));
     out
 }
 
@@ -1085,13 +1086,48 @@ pub(crate) fn drawable<'d>(
             .filter(|c| c.line == def.name && c.from == from)
             .count();
         let drawable = Drawable { def, count };
-        if def.max.is_some_and(|max| count >= max) {
+        if def.max.is_some_and(|max| count >= max) || !joins_union(project, card, from, def, to) {
             full.push(drawable);
         } else {
             now.push(drawable);
         }
     }
     Ok((now, full))
+}
+
+/// Whether one more embedding line of `def` from a field may go: always the first; another makes a
+/// union of shapes (`specboard://SpecBoard/Docs/Design:CardKinds`「形どうしの和」), whose embedding lines
+/// are of one kind and whose members are entities and values — the field's and, when given, the
+/// card it would reach.
+fn joins_union(
+    project: &Project,
+    card: &Card,
+    from: &str,
+    def: &LineDef,
+    to: Option<(&Card, &str)>,
+) -> bool {
+    if def.base != Base::Embed || from.is_empty() {
+        return true;
+    }
+    let shaped = |c: &Card| c.kind == "entity" || c.kind == "value";
+    let lines: Vec<&Connection> = card
+        .connections
+        .iter()
+        .filter(|c| {
+            c.from == from
+                && project
+                    .defs
+                    .line(&c.line)
+                    .is_some_and(|d| d.base == Base::Embed)
+        })
+        .collect();
+    lines.is_empty()
+        || (lines.iter().all(|c| c.line == def.name)
+            && lines
+                .iter()
+                .filter_map(|c| c.to.as_deref().and_then(|id| project.card(id)))
+                .all(shaped)
+            && to.is_none_or(|(target, _)| shaped(target)))
 }
 
 /// What `card_read`'s `as: lines` answers of the place `target` names (a card, or a field,

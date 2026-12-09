@@ -158,6 +158,8 @@ struct DiagramFrame: View {
                 onPicture: d.onPicture,
                 onClickEmpty: d.onClickEmpty,
                 onDeleteRequest: d.onDeleteRequest,
+                // The window's diagram, as `app_control` moves and pictures it.
+                onMade: { model.canvasView = $0 },
                 settings: model.defaultSettings,
                 cardWidth: model.cardWidth,
                 marks: d.marks,

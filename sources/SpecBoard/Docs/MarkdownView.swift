@@ -20,12 +20,61 @@ struct MarkdownView: View {
     /// For a structdoc read as a document (`RowMarks`): the right-click on a row, with the row's path in the
     /// document, rearranges the menu WebKit is about to open — true when it did.
     var rowMenu: ((String, NSMenu) -> Bool)? = nil
+    /// The find bar over the page (`FindState`): its word marked in what is drawn, the one in front scrolled
+    /// to. Nil while no bar is open.
+    var find: FindState? = nil
+    /// What the page holds of the find bar's word: the word, how many, and the one in front.
+    var found: ((String, Int, Int) -> Void)? = nil
+
+    @State private var height: CGFloat = 18
+    @State private var pages = Pages()
+
+    /// The page last made for the view, with what it was made from: the text, the size and the refs' reading
+    /// (`MarkdownRefs.stamp`). Made again only when one of them changes — not each time the view is drawn
+    /// again, as it is when the page's height comes back — for making it asks the core for the values put
+    /// in. Refs that do not say what they read are read each time.
+    final class Pages {
+        private struct Made: Equatable {
+            var text: String
+            var size: CGFloat
+            var refs: String?
+            var placesOnly: Bool
+        }
+
+        private var last: (made: Made, page: String)?
+        /// How many pages were made: what a test counts.
+        private(set) var made = 0
+
+        func page(_ text: String, size: CGFloat, refs: MarkdownRefs?) -> String {
+            let asked = Made(text: text, size: size, refs: refs?.stamp, placesOnly: refs?.placesOnly ?? false)
+            if let last, last.made == asked, refs == nil || refs?.stamp != nil { return last.page }
+            let page = MarkdownPage.html(text, size: size, refs: refs)
+            last = (asked, page)
+            made += 1
+            return page
+        }
+    }
+
+    var body: some View {
+        MarkdownWebView(page: pages.page(text, size: size * Typography.shared.scale, refs: refs),
+                        height: $height, open: refs?.open, rowMenu: rowMenu, find: find, found: found)
+            .frame(height: height)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+/// A card compared with what it was, drawn as a document is (`MarkdownPage.compared`): sized to what it
+/// holds, the place the band's arrows went to lit and scrolled to.
+struct ComparedPageView: View {
+    var page: String
+    var lit: String?
+    /// A click on an `sb-nav:` link, with the path it names.
+    var open: ((String) -> Void)? = nil
 
     @State private var height: CGFloat = 18
 
     var body: some View {
-        MarkdownWebView(page: MarkdownPage.html(text, size: size * Typography.shared.scale, refs: refs),
-                        height: $height, open: refs?.open, rowMenu: rowMenu)
+        MarkdownWebView(page: page, height: $height, open: open, lit: lit)
             .frame(height: height)
             .frame(maxWidth: .infinity)
     }
@@ -47,6 +96,9 @@ struct MarkdownRefs {
     var problem: ((String) -> String?)? = nil
     /// Only its `[[…]]` read: a table's, whose cells hold data's values, not a body to fill in.
     var placesOnly = false
+    /// Which reading of the project every answer of these refs comes from, when one does (`NoteEditor.refs`):
+    /// the same text read with the same stamp reads the same. Nil: read again each time.
+    var stamp: String? = nil
 
     /// The Markdown with its references written out, before it is rendered. What an embed
     /// draws has its `[[…]]` read too — a table's cells naming cards — and nothing more, so
@@ -139,14 +191,29 @@ enum MarkdownPage {
         let resolved = refs?.resolve(markdown) ?? markdown
         let marked = RowMarks.parse(resolved)
         let body = marked.map { RowMarks.html($0) } ?? Markdown.html(resolved)
+        return page(body, size: size, marked: marked, card: card)
+    }
+
+    /// A card compared with what it was (`TextCompare`, `CardCompare.page`): its body already made, what was
+    /// added, changed and taken out drawn in their colours, a place lit by `sbLight(anchor)`. `marked`: a
+    /// structdoc's or a spec's rows, as the body draws them. Read only: no row menu.
+    static func compared(_ body: String, size: CGFloat, marked: RowMarks.Marked? = nil) -> String {
+        page(body, size: size, marked: marked, card: false, compared: true)
+    }
+
+    /// The page around a body made HTML: its look, its scripts and its diagrams.
+    private static func page(_ body: String, size: CGFloat, marked: RowMarks.Marked?, card: Bool,
+                             compared: Bool = false) -> String {
         let diagram = Markdown.hasDiagram(body)
         let px = String(format: "%.1f", size)
         // A structdoc's rows: their page's room and menu. A spec's scenarios alone take neither.
         let rows = marked.flatMap { $0.blocks.contains { [.item, .row].contains($0.mark.kind) } ? $0 : nil }
-        let classes = rows == nil ? [] : ["sb-rows"] + (rows?.outlined == true ? ["sb-outline"] : [])
+        let classes = (rows == nil ? [] : ["sb-rows"] + (rows?.outlined == true ? ["sb-outline"] : []))
+            + (compared ? ["sb-cmp"] : [])
         let look = css(px) + (card ? cardCSS : "")
             + (marked == nil ? "" : outlineCSS + (rows == nil ? "" : card ? cardOutlineCSS : editorOutlineCSS))
-        let menu = rows != nil && !card
+            + (compared ? compareCSS : "")
+        let menu = rows != nil && !card && !compared
         return """
         <!doctype html>
         <html><head><meta charset="utf-8">
@@ -158,16 +225,46 @@ enum MarkdownPage {
         </head><body\(classes.isEmpty ? "" : " class=\"\(classes.joined(separator: " "))\"")\
         \(card ? " data-shrink=\"all\"" : "")><article>\(body)</article>
         <script>\(sizing)</script>
+        <script>\(finding)</script>
         \(menu ? "<script>\(rowMenu)</script>" : "")
+        \(compared ? "<script>\(lighting)</script>" : "")
         \(diagram ? "<script src=\"\(scheme)://resources/mermaid.min.js\"></script><script>\(diagrams)</script>"
                   : "<script>\(readyNow)</script>")
         </body></html>
         """
     }
 
+    /// The body of `page`, when it differs from `before` in its body alone: put in place of the old one
+    /// (`swap`), the page's look and scripts — mermaid's 3.5 MB among them — are not read again.
+    static func body(of page: String, sameAs before: String) -> String? {
+        func split(_ page: String) -> (head: Substring, body: Substring, tail: Substring)? {
+            guard let open = page.range(of: "<article>"),
+                  let close = page.range(of: "</article>", options: .backwards), open.upperBound <= close.lowerBound
+            else { return nil }
+            return (page[..<open.upperBound], page[open.upperBound..<close.lowerBound], page[close.lowerBound...])
+        }
+        guard let now = split(page), let was = split(before), now.head == was.head, now.tail == was.tail
+        else { return nil }
+        return String(now.body)
+    }
+
+    /// Where the page of load `load` is: what tells what a page says from what an earlier one said.
+    nonisolated static func address(_ load: Int) -> URL? {
+        URL(string: "\(scheme)://page/\(load)")
+    }
+
+    /// What puts `body` in place of the page's own, and draws its diagrams: the page then says it is ready
+    /// as a page loaded does.
+    static func swap(_ body: String, literal: (String) -> String) -> String {
+        """
+        document.querySelector("article").innerHTML = \(literal(body));
+        if (typeof sbDiagrams === "function") { sbDiagrams(); } else { post(); ready(); }
+        """
+    }
+
     /// The page's own scripts, each allowed by its digest, and no other inline
     /// script: one that got into the page some other way does not run.
-    static let scriptHashes = [sizing, diagrams, readyNow, rowMenu]
+    static let scriptHashes = [sizing, finding, diagrams, readyNow, rowMenu, lighting]
         .map { "'sha256-\(Data(SHA256.hash(data: Data($0.utf8))).base64EncodedString())'" }
         .joined(separator: " ")
 
@@ -218,6 +315,12 @@ enum MarkdownPage {
         .more-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent); }
         .more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 40px,
             #000 calc(100% - 40px), transparent); }
+        mark.sb-hit { background: rgba(255, 214, 10, 0.38); color: inherit; border-radius: 2px; }
+        mark.sb-hit.sb-now { background: rgb(255, 204, 0); color: #000; }
+        @media (prefers-color-scheme: dark) {
+            mark.sb-hit { background: rgba(255, 214, 10, 0.3); }
+            mark.sb-hit.sb-now { background: rgb(255, 214, 10); color: #000; }
+        }
         """
     }
 
@@ -303,6 +406,66 @@ enum MarkdownPage {
         section[data-depth="4"] > .sb-bracket { left: \(Int(-RowMarks.cardGutter) + 13)px; }
         """
 
+    /// A compared card's colours (`specboard://SpecBoard/Docs/Design:UI` §5「カードを比べる形」): what was put in on green,
+    /// what was taken out on red and struck through, what changed before (red, struck through) and now (green)
+    /// with the words that changed filled deeper; a structdoc's or a spec's row marked by its bracket's colour
+    /// and its + ~ − in the margin on the left. A place the band's arrows went to is lit as a row right-clicked is.
+    private static let compareCSS = """
+        :root { --cmp-add: rgba(52, 168, 83, 0.13); --cmp-del: rgba(229, 57, 53, 0.11);
+                --cmp-add-word: rgba(52, 168, 83, 0.36); --cmp-del-word: rgba(229, 57, 53, 0.30);
+                --cmp-add-ink: #2E8B47; --cmp-chg-ink: #B7860B; --cmp-del-ink: #C83A32;
+                --cmp-lit: rgba(224, 169, 81, 0.22); --cmp-lit-line: #c98a1e; }
+        @media (prefers-color-scheme: dark) {
+            :root { --cmp-add: rgba(76, 199, 110, 0.15); --cmp-del: rgba(255, 105, 97, 0.14);
+                    --cmp-add-word: rgba(76, 199, 110, 0.38); --cmp-del-word: rgba(255, 105, 97, 0.34);
+                    --cmp-add-ink: #5FD07F; --cmp-chg-ink: #E5B93C; --cmp-del-ink: #FF7B72;
+                    --cmp-lit: rgba(224, 169, 81, 0.14); --cmp-lit-line: #e0a951; }
+        }
+        body.sb-cmp:not(.sb-outline) { padding-left: 18px; }
+        div.cmp-at { height: 0; margin: 0; }
+        div.cmp-was, div.cmp-now, div.cmp-add, div.cmp-del { border-radius: 4px; padding: 0.15em 0.5em; margin: 0 0 0.35em; }
+        div.cmp-was > :last-child, div.cmp-now > :last-child, div.cmp-add > :last-child, div.cmp-del > :last-child { margin-bottom: 0; }
+        .cmp-was, .cmp-del { background: var(--cmp-del); }
+        .cmp-now, .cmp-add { background: var(--cmp-add); }
+        .cmp-was, .cmp-del, section.cmp-del { text-decoration: line-through; text-decoration-color: var(--cmp-del-ink); }
+        mark.cmp-word { color: inherit; border-radius: 2px; padding: 0 1px; }
+        .cmp-was mark.cmp-word { background: var(--cmp-del-word); }
+        .cmp-now mark.cmp-word { background: var(--cmp-add-word); }
+        section.cmp-add, section.cmp-chg, section.cmp-del { position: relative; }
+        section.cmp-del { opacity: 0.85; }
+        span.cmp-sign { position: absolute; left: -15px; top: 0.15em; width: 12px; text-align: center;
+            font: 600 12px ui-monospace, Menlo, monospace; -webkit-user-select: none; text-decoration: none; }
+        section.cmp-add > span.cmp-sign { color: var(--cmp-add-ink); }
+        section.cmp-chg > span.cmp-sign { color: var(--cmp-chg-ink); }
+        section.cmp-del > span.cmp-sign { color: var(--cmp-del-ink); }
+        section.cmp-add > .sb-bracket { --sb-c: var(--cmp-add-ink); }
+        section.cmp-chg > .sb-bracket { --sb-c: var(--cmp-chg-ink); }
+        section.cmp-del > .sb-bracket { --sb-c: var(--cmp-del-ink); }
+        .cmp-lit { box-shadow: 0 0 0 3px var(--cmp-lit), 0 0 0 4px var(--cmp-lit-line); border-radius: 3px; }
+        """
+
+    /// The band's arrows on a compared page (`sbLight(anchor)`): the place they went to (`data-cmp`) lit and
+    /// the one lit before let go of. A row nothing marks (one a line leaves, `CardCompare.place`) is found by its
+    /// path, never the one taken out under the same path. The page never scrolls itself, so where it is is said,
+    /// as JSON `{found, top, bottom}`, for the view around it to scroll to.
+    private static let lighting = """
+        const sbLight = anchor => {
+            for (const box of [...document.querySelectorAll(".cmp-lit")]) box.classList.remove("cmp-lit");
+            let at = anchor ? [...document.querySelectorAll("[data-cmp]")].find(e => e.dataset.cmp === anchor) : null;
+            if (!at && anchor && anchor.startsWith("row:")) {
+                const path = anchor.slice(4);
+                at = [...document.querySelectorAll("[data-row]")]
+                    .find(e => e.dataset.row === path && !e.classList.contains("cmp-del")) || null;
+            }
+            // A mark of no size before a text's first change: the block after it.
+            const box = at && at.classList.contains("cmp-at") ? (at.nextElementSibling || at) : at;
+            if (!box) return JSON.stringify({ found: false });
+            box.classList.add("cmp-lit");
+            const place = box.getBoundingClientRect();
+            return JSON.stringify({ found: true, top: place.top + scrollY, bottom: place.bottom + scrollY });
+        };
+        """
+
     /// A right-click tells the app which row is under the pointer — the innermost, by its path in the
     /// document; "" outside every row — before WebKit opens its menu, which the app rearranges as it opens
     /// (`PassiveWebView.willOpenMenu`). The row is lit and the item holding it outlined until the menu closes
@@ -351,6 +514,74 @@ enum MarkdownPage {
         const ready = () => { watch(); window.webkit.messageHandlers.ready?.postMessage(1); };
         """
 
+    /// The find bar's word in what the page draws (`sbFind(word, current)`): every place it is, whatever the
+    /// case, marked — not inside a diagram, whose words are drawn shapes — and the one in front (from 1)
+    /// marked more. A box that scrolls sideways (code, a table) is moved to show the one in front; the page
+    /// itself never scrolls, so where it is is said for the view around it to scroll to. Said as JSON:
+    /// `{count, current, top, bottom}`. `sbFindClear()` takes the marks away, the text as it was.
+    private static let finding = """
+        const sbFindClear = () => {
+            for (const mark of [...document.querySelectorAll("mark.sb-hit")]) {
+                const parent = mark.parentNode;
+                mark.replaceWith(...mark.childNodes);
+                parent.normalize();
+            }
+        };
+        const sbFind = (word, current) => {
+            sbFindClear();
+            const hits = [];
+            const want = word.toLowerCase();
+            const root = document.querySelector("article");
+            if (want && root) {
+                const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: node =>
+                    node.parentElement.closest("script, style, svg, .mermaid, .sb-tag")
+                        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+                const nodes = [];
+                while (walker.nextNode()) nodes.push(walker.currentNode);
+                for (const node of nodes) {
+                    const text = node.data;
+                    const lower = text.toLowerCase();
+                    // Where lowering changes a letter's length, the places are looked for in the text as it is.
+                    const seen = lower.length === text.length ? lower : text;
+                    const sought = lower.length === text.length ? want : word;
+                    let from = 0, at = seen.indexOf(sought);
+                    if (at < 0) continue;
+                    const parts = document.createDocumentFragment();
+                    while (at >= 0) {
+                        if (at > from) parts.append(text.slice(from, at));
+                        const mark = document.createElement("mark");
+                        mark.className = "sb-hit";
+                        mark.textContent = text.slice(at, at + sought.length);
+                        parts.append(mark);
+                        hits.push(mark);
+                        from = at + sought.length;
+                        at = seen.indexOf(sought, from);
+                    }
+                    if (from < text.length) parts.append(text.slice(from));
+                    node.replaceWith(parts);
+                }
+            }
+            const count = hits.length;
+            const now = count ? Math.min(Math.max(current, 1), count) : 0;
+            let top = 0, bottom = 0;
+            if (now) {
+                const mark = hits[now - 1];
+                mark.classList.add("sb-now");
+                const box = mark.closest("pre, table");
+                if (box) {
+                    const place = mark.getBoundingClientRect(), shown = box.getBoundingClientRect();
+                    if (place.left < shown.left || place.right > shown.right) {
+                        box.scrollLeft += (place.left + place.right) / 2 - (shown.left + shown.right) / 2;
+                    }
+                }
+                const at = mark.getBoundingClientRect();
+                top = at.top + scrollY;
+                bottom = at.bottom + scrollY;
+            }
+            return JSON.stringify({ count, current: now, top, bottom });
+        };
+        """
+
     /// Without a diagram, the page is ready as soon as it is sized.
     private static let readyNow = "ready();"
 
@@ -361,24 +592,8 @@ enum MarkdownPage {
     /// a picture does not scroll, and the card zooms. What a diagram draws past its own edges (a long
     /// message between two parts with another between them) is taken into it, not cut off.
     private static let diagrams = """
-        for (const code of document.querySelectorAll("code.language-mermaid")) {
-            const box = document.createElement("div");
-            box.className = "mermaid";
-            box.textContent = code.textContent;
-            code.parentElement.replaceWith(box);
-        }
-        const text = getComputedStyle(document.body);
-        const family = text.fontFamily, size = parseFloat(text.fontSize);
         const wide = { useMaxWidth: false };
-        mermaid.initialize({ startOnLoad: false, securityLevel: "strict",
-            theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default",
-            fontFamily: family, fontSize: size,
-            themeVariables: { fontFamily: family, fontSize: size + "px" },
-            flowchart: wide, class: wide,
-            sequence: { useMaxWidth: false, actorFontFamily: family, actorFontSize: size,
-                        messageFontFamily: family, messageFontSize: size,
-                        noteFontFamily: family, noteFontSize: size } });
-        const drawn = [];
+        let drawn = [];
         const floor = document.body.dataset.shrink === "all" ? 0 : 0.8;
         const fit = () => {
             for (const { box, svg, width, height } of drawn) {
@@ -388,27 +603,50 @@ enum MarkdownPage {
                 svg.style.height = (height * scale) + "px";
             }
         };
-        mermaid.run().catch(() => {}).finally(() => {
-            for (const box of document.querySelectorAll(".mermaid")) {
-                const svg = box.querySelector("svg");
-                if (!svg) continue;
-                const pad = 4, all = svg.getBBox();
-                svg.setAttribute("viewBox", [all.x - pad, all.y - pad, all.width + 2 * pad, all.height + 2 * pad].join(" "));
-                svg.removeAttribute("width");
-                svg.removeAttribute("height");
-                svg.style.maxWidth = "none";
-                drawn.push({ box, svg, width: all.width + 2 * pad, height: all.height + 2 * pad });
+        function sbDiagrams() {
+            for (const code of document.querySelectorAll("code.language-mermaid")) {
+                const box = document.createElement("div");
+                box.className = "mermaid";
+                box.textContent = code.textContent;
+                code.parentElement.replaceWith(box);
             }
-            fit();
-            addEventListener("resize", () => { fit(); watch(); });
-            post(); ready();
-        });
+            const text = getComputedStyle(document.body);
+            const family = text.fontFamily, size = parseFloat(text.fontSize);
+            mermaid.initialize({ startOnLoad: false, securityLevel: "strict",
+                theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default",
+                fontFamily: family, fontSize: size,
+                themeVariables: { fontFamily: family, fontSize: size + "px" },
+                flowchart: wide, class: wide,
+                sequence: { useMaxWidth: false, actorFontFamily: family, actorFontSize: size,
+                            messageFontFamily: family, messageFontSize: size,
+                            noteFontFamily: family, noteFontSize: size } });
+            drawn = [];
+            mermaid.run().catch(() => {}).finally(() => {
+                for (const box of document.querySelectorAll(".mermaid")) {
+                    const svg = box.querySelector("svg");
+                    if (!svg) continue;
+                    const pad = 4, all = svg.getBBox();
+                    svg.setAttribute("viewBox", [all.x - pad, all.y - pad, all.width + 2 * pad, all.height + 2 * pad].join(" "));
+                    svg.removeAttribute("width");
+                    svg.removeAttribute("height");
+                    svg.style.maxWidth = "none";
+                    drawn.push({ box, svg, width: all.width + 2 * pad, height: all.height + 2 * pad });
+                }
+                fit();
+                post(); ready();
+            });
+        }
+        addEventListener("resize", () => { fit(); watch(); });
+        sbDiagrams();
         """
 }
 
 /// Serves `sb-doc://resources/<name>` from the app bundle, and nothing else.
 final class DocResources: NSObject, WKURLSchemeHandler {
     static let shared = DocResources()
+    /// The one store every page is drawn in: the web views share their processes and what those hold of
+    /// mermaid's script, rather than each its own. Never written to disk.
+    @MainActor static let store = WKWebsiteDataStore.nonPersistent()
     private nonisolated static let served: Set<String> = ["mermaid.min.js"]
 
     /// The file in the bundle an address names, or nil for anything not served.
@@ -445,8 +683,14 @@ final class DocResources: NSObject, WKURLSchemeHandler {
             task.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
-        task.didReceive(URLResponse(url: url, mimeType: "text/javascript",
-                                    expectedContentLength: data.count, textEncodingName: "utf-8"))
+        // Kept by the page's process for the next page that asks: the script in the bundle does not change
+        // while the app runs.
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "text/javascript; charset=utf-8",
+                                                      "Content-Length": "\(data.count)",
+                                                      "Cache-Control": "max-age=31536000, immutable"])
+        task.didReceive(response ?? URLResponse(url: url, mimeType: "text/javascript",
+                                                expectedContentLength: data.count, textEncodingName: "utf-8"))
         task.didReceive(data)
         task.didFinish()
     }
@@ -461,6 +705,8 @@ final class PassiveWebView: WKWebView {
     /// The page is drawn — its diagrams too — and says so. A picture of the window
     /// waits for this (`WindowCapture`), or it shows a page half made.
     var ready = false
+    /// How many pages were loaded into it — for the tests.
+    fileprivate(set) var loads = 0
     /// The row the page said is under the pointer of the right-click being opened (`MarkdownPage.rowMenu`),
     /// by its path in the document: taken by the menu that opens next, and by no other.
     var rowHit: String?
@@ -508,13 +754,17 @@ struct MarkdownWebView: NSViewRepresentable {
     /// A click on an `sb-nav:` link, with the path it names.
     var open: ((String) -> Void)? = nil
     var rowMenu: ((String, NSMenu) -> Bool)? = nil
+    var find: FindState? = nil
+    var found: ((String, Int, Int) -> Void)? = nil
+    /// On a compared page (`MarkdownPage.compared`): the place the band's arrows went to, lit and scrolled to.
+    var lit: String? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
 
     func makeNSView(context: Context) -> PassiveWebView {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(DocResources.shared, forURLScheme: MarkdownPage.scheme)
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = DocResources.store
         config.userContentController.add(context.coordinator, name: "size")
         config.userContentController.add(context.coordinator, name: "ready")
         config.userContentController.add(context.coordinator, name: "row")
@@ -523,6 +773,9 @@ struct MarkdownWebView: NSViewRepresentable {
         view.navigationDelegate = context.coordinator
         PassiveWebView.transparent(view)
         view.setAccessibilityLabel(L10n[.Common.wordDescription])
+        context.coordinator.find = find
+        context.coordinator.found = found
+        context.coordinator.lit = lit
         load(page, into: view, context.coordinator)
         return view
     }
@@ -531,8 +784,15 @@ struct MarkdownWebView: NSViewRepresentable {
         view.setAccessibilityLabel(L10n[.Common.wordDescription])
         context.coordinator.height = $height
         context.coordinator.open = open
+        context.coordinator.find = find
+        context.coordinator.found = found
+        context.coordinator.lit = lit
         view.rowMenu = rowMenu
-        guard context.coordinator.page != page else { return }
+        guard context.coordinator.page != page else {
+            context.coordinator.seek(in: view)
+            context.coordinator.light(in: view)
+            return
+        }
         load(page, into: view, context.coordinator)
     }
 
@@ -543,23 +803,116 @@ struct MarkdownWebView: NSViewRepresentable {
     }
 
     private func load(_ page: String, into view: PassiveWebView, _ coordinator: Coordinator) {
+        let drawn = view.ready
+        let before = coordinator.page
         view.ready = false
         coordinator.page = page
+        // The marks go with the page: the new one is searched again once drawn, and lit again.
+        coordinator.marked = nil
+        coordinator.lighted = nil
         coordinator.open = open
-        view.loadHTMLString(page, baseURL: URL(string: "\(MarkdownPage.scheme)://page/"))
+        // Only the body changed — a document being written — and the page before is drawn: the new body is
+        // put in its place. One still being drawn is loaded anew rather than drawn over.
+        if drawn, let before, let body = MarkdownPage.body(of: page, sameAs: before) {
+            view.evaluateJavaScript(MarkdownPage.swap(body, literal: Coordinator.literal)) { [weak view] _, error in
+                // Not put in (the page's place for it gone): the page loaded anew, rather than the one before left
+                // drawn and never said ready.
+                guard error != nil, let view, coordinator.page == page else { return }
+                view.loads += 1
+                view.loadHTMLString(page, baseURL: MarkdownPage.address(view.loads))
+            }
+            return
+        }
+        view.loads += 1
+        view.loadHTMLString(page, baseURL: MarkdownPage.address(view.loads))
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var height: Binding<CGFloat>
         var page: String?
         var open: ((String) -> Void)?
+        var find: FindState?
+        var found: ((String, Int, Int) -> Void)?
+        /// The word marked on the page now and the one in front; nil while nothing is.
+        var marked: (word: String, current: Int)?
+        /// The find bar's `scroll` last done: a page drawn again is searched again without scrolling.
+        var scrolled = 0
+        /// The place to light on a compared page, and the one lit now.
+        var lit: String?
+        var lighted: String?
 
         init(height: Binding<CGFloat>) { self.height = height }
+
+        /// The place the band's arrows went to, lit and scrolled to once the page is drawn; none lit while
+        /// the arrows have not been pressed.
+        func light(in view: PassiveWebView) {
+            guard view.ready, lit != lighted else { return }
+            lighted = lit
+            let anchor = lit ?? ""
+            view.evaluateJavaScript("if (typeof sbLight === \"function\") sbLight(\(Self.literal(anchor)));") { result, _ in
+                guard let raw = result as? String,
+                      let said = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any],
+                      (said["found"] as? Bool) == true,
+                      let top = said["top"] as? NSNumber, let bottom = said["bottom"] as? NSNumber else { return }
+                Self.reveal(CGFloat(top.doubleValue), CGFloat(bottom.doubleValue), in: view)
+            }
+        }
+
+        /// The page marked as the find bar asks, once it is drawn: searched again when the word or the one
+        /// in front changes, or when the bar asks to be scrolled to it; the marks taken away when it closes.
+        func seek(in view: PassiveWebView) {
+            guard view.ready else { return }
+            guard let find, !find.word.isEmpty else {
+                if marked != nil {
+                    marked = nil
+                    view.evaluateJavaScript("if (typeof sbFindClear === \"function\") sbFindClear();")
+                }
+                return
+            }
+            let scroll = find.scroll != scrolled
+            if !scroll, let marked, marked.word == find.word, marked.current == find.current { return }
+            scrolled = find.scroll
+            marked = (find.word, find.current)
+            let word = find.word
+            view.evaluateJavaScript("sbFind(\(Self.literal(word)), \(find.current))") { [weak self, weak view] result, _ in
+                guard let self, let view, let raw = result as? String,
+                      let said = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any],
+                      self.marked?.word == word else { return }
+                let count = (said["count"] as? NSNumber)?.intValue ?? 0
+                let current = (said["current"] as? NSNumber)?.intValue ?? 0
+                self.marked?.current = current
+                if scroll, count > 0, let top = said["top"] as? NSNumber, let bottom = said["bottom"] as? NSNumber {
+                    Self.reveal(CGFloat(top.doubleValue), CGFloat(bottom.doubleValue), in: view)
+                }
+                self.found?(word, count, current)
+            }
+        }
+
+        /// A string as JavaScript writes it.
+        static func literal(_ text: String) -> String {
+            let data = (try? JSONSerialization.data(withJSONObject: [text])) ?? Data("[\"\"]".utf8)
+            return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
+        }
+
+        /// The view around the page scrolled as little as shows the place from `top` to `bottom` of the
+        /// page, under the find bar that covers the top of it.
+        static func reveal(_ top: CGFloat, _ bottom: CGFloat, in view: NSView) {
+            let cover = FindBarView.cover, below: CGFloat = 8
+            let height = bottom - top + cover + below
+            let y = view.isFlipped ? top - cover : view.bounds.height - bottom - below
+            view.scrollToVisible(NSRect(x: 0, y: y, width: 1, height: height))
+        }
 
         func userContentController(_ controller: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
             if message.name == "ready" {
-                (message.webView as? PassiveWebView)?.ready = true
+                // Said by the page loaded last, not by one it took the place of — whose body put in, or diagrams
+                // drawn, may say so once the next is on its way.
+                guard let view = message.webView as? PassiveWebView, message.frameInfo.isMainFrame,
+                      message.frameInfo.request.url == MarkdownPage.address(view.loads) else { return }
+                view.ready = true
+                seek(in: view)
+                light(in: view)
                 return
             }
             if message.name == "row" {
@@ -570,6 +923,14 @@ struct MarkdownWebView: NSViewRepresentable {
             guard let value = message.body as? NSNumber else { return }
             let next = max(CGFloat(truncating: value), 1)
             if abs(next - height.wrappedValue) > 0.5 { height.wrappedValue = next }
+        }
+
+        /// The page's process ended (the system took it back): the page loaded anew, not left blank.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard let view = webView as? PassiveWebView, let page else { return }
+            view.ready = false
+            view.loads += 1
+            view.loadHTMLString(page, baseURL: MarkdownPage.address(view.loads))
         }
 
         /// The page itself, and nothing else. A link somebody clicks opens in the

@@ -34,15 +34,53 @@ enum InstanceRows {
 
     /// A field's type as its badge says it: its type, an object's `object`, the name of what a `ref`
     /// embeds (an enum's, a value's) — its own name, though the diagram names a card of another section
-    /// by its section too (`Schemas:Status`); `[]` after it for an array.
-    static func badge(_ field: FieldNode, lookup: SchemaLookup?) -> String {
-        let embedded = field.embeds.flatMap { lookup?($0) }.map { card -> String in
-            let (section, rest) = PathText.splitSection(card.name)
-            return section == nil ? card.name : PathText.unquote(rest)
+    /// by its section too (`Schemas:Status`); `[]` after it for an array. A union's, the member `read`
+    /// (the one its value is read by), else every member (`A | B`).
+    static func badge(_ field: FieldNode, lookup: SchemaLookup?, read: SchemaNode? = nil) -> String {
+        if field.type.isRef, field.union != nil {
+            if let read, !field.isArray { return named(read) }
+            let names = field.shapeIds.compactMap { lookup?($0) }.map(named)
+            let all = names.isEmpty ? "ref" : names.joined(separator: " | ")
+            return field.isArray ? (names.count > 1 ? "(\(all))[]" : all + "[]") : all
         }
+        let embedded = field.embeds.flatMap { lookup?($0) }.map(named)
         let base = field.type.isRef ? (embedded ?? "ref")
             : field.type.isObject ? "object" : field.type.rawValue
         return field.isArray ? base + "[]" : base
+    }
+
+    /// A card as a badge names it: its own name, without the section the diagram names it by.
+    static func named(_ card: SchemaNode) -> String {
+        let (section, rest) = PathText.splitSection(card.name)
+        return section == nil ? card.name : PathText.unquote(rest)
+    }
+
+    /// The card a `ref` field's value (or an element of it) at `path` on a data card is read by: the one
+    /// it embeds — a union's, the member the core picks (`reads`, the card's `unionReads`;
+    /// `specboard://SpecBoard/Docs/Design:CardKinds`「形どうしの和」), so what is drawn is what the core counts
+    /// and checks. None for a union value no member takes, or none written (but a `when` field's).
+    static func member(_ field: FieldNode, at path: String, reads: [String: String],
+                       lookup: SchemaLookup?) -> SchemaNode? {
+        guard field.type.isRef else { return nil }
+        guard field.union != nil else { return field.embeds.flatMap { lookup?($0) } }
+        return reads[path].flatMap { lookup?($0) }
+    }
+
+    /// Whether a field is in the branch its holder's values are of: a field whose embedding lines say
+    /// `when`, in a branch one of them names; any other field, in all.
+    static func inBranch(_ field: FieldNode, holder: [String: JSONValue]?) -> Bool {
+        guard let union = field.union, let by = union.lazy.compactMap(\.field).first else { return true }
+        guard let branch = holder?[by]?.stringValue else { return false }
+        return union.contains { $0.equals == branch }
+    }
+
+    /// The card a `ref` field's path goes on in: the one it embeds — a union's first member (in its
+    /// lines' order) that has the next name, else its first.
+    static func member(_ field: FieldNode, named next: String?, card: (String) -> SchemaNode?) -> SchemaNode? {
+        guard let union = field.union else { return field.embeds.flatMap(card) }
+        let members = union.compactMap { card($0.id) }
+        let base = next.map { PathNames.picked($0).base }
+        return members.first { member in member.fields.contains { $0.name == base } } ?? members.first
     }
 
     /// A value in a line: text as it is (its first line), a number, `true`・`false`・`null`, an
@@ -58,17 +96,35 @@ enum InstanceRows {
     }
 
     /// The fields a field unfolds into: an object's own, a value's or an entity's it embeds — not an
-    /// array's (its elements are rows of their own) nor an enum's.
-    static func inner(_ field: FieldNode, lookup: SchemaLookup?) -> (fields: [FieldNode], shape: SchemaNode?) {
+    /// array's (its elements are rows of their own) nor an enum's. A union's, the member its value at
+    /// `path` is read by (`member`).
+    static func inner(_ field: FieldNode, lookup: SchemaLookup?, at path: String = "",
+                      reads: [String: String] = [:]) -> (fields: [FieldNode], shape: SchemaNode?) {
         guard !field.isArray else { return ([], nil) }
-        return element(field, lookup: lookup)
+        return element(field, lookup: lookup, at: path, reads: reads)
     }
 
-    /// The fields an element of a field has — the field's own when it is not an array.
-    static func element(_ field: FieldNode, lookup: SchemaLookup?) -> (fields: [FieldNode], shape: SchemaNode?) {
+    /// The fields an element of a field has — the field's own when it is not an array. A union's
+    /// element, the member the element at `path` is read by (`member`).
+    static func element(_ field: FieldNode, lookup: SchemaLookup?, at path: String = "",
+                        reads: [String: String] = [:]) -> (fields: [FieldNode], shape: SchemaNode?) {
         if field.type.isObject { return (field.children, nil) }
-        guard field.type.isRef, let target = field.embeds.flatMap({ lookup?($0) }), target.kind.holdsFields else { return ([], nil) }
+        guard let target = member(field, at: path, reads: reads, lookup: lookup), target.kind.holdsFields else {
+            return ([], nil)
+        }
         return (target.fields, target)
+    }
+
+    /// The fields a shape's path may name inside a field (a table's rule, `ports[].number`): an element's —
+    /// a union's members' together, a name in more than one the first member's, as a shape's path goes
+    /// into the first member that has the name.
+    static func shapeFields(_ field: FieldNode, lookup: SchemaLookup?) -> [FieldNode] {
+        guard field.type.isRef, field.union != nil else { return element(field, lookup: lookup).fields }
+        var out: [FieldNode] = []
+        for shape in field.shapeIds.compactMap({ lookup?($0) }) where shape.kind.holdsFields {
+            out += shape.fields.filter { field in !out.contains { $0.name == field.name } }
+        }
+        return out
     }
 
     /// A data card's rows: its shape's fields, nested as the shape is, each its value from `data`; a
@@ -80,13 +136,14 @@ enum InstanceRows {
         // Its shape says it is drawn as a list of records: a row an element (`ListFaceRows`).
         if let face = card.listFace { return ListFaceRows.rows(card, face: face, lookup: lookup, folded: folded) }
         return tree(shape.fields, values: card.data?.asObject, depth: 0, prefix: "", seen: [shape.id],
-                    lookup: lookup, folded: folded)
+                    lookup: lookup, folded: folded, reads: card.unionReads)
     }
 
     /// The rows of `fields` holding `values`, at `depth` under the row at `prefix` (none for the card's top),
-    /// nested as the shapes are — the shapes in `seen` not unfolded again.
+    /// nested as the shapes are — the shapes in `seen` not unfolded again; a union's value by the member
+    /// `reads` says.
     static func tree(_ fields: [FieldNode], values: [String: JSONValue]?, depth: Int, prefix: String, seen: Set<String>,
-                     lookup: SchemaLookup?, folded: Set<String>) -> [CardRow] {
+                     lookup: SchemaLookup?, folded: Set<String>, reads: [String: String] = [:]) -> [CardRow] {
         var out: [CardRow] = []
         func row(_ path: String, _ depth: Int, _ datum: InstanceDatum, expandable: Bool = false, folded: Bool = false) {
             out.append(CardRow(path: path, depth: depth, field: nil, value: nil, fromType: nil,
@@ -95,9 +152,11 @@ enum InstanceRows {
         func emit(_ fields: [FieldNode], _ values: [String: JSONValue]?, _ depth: Int, _ prefix: String, _ seen: Set<String>) {
             for field in fields {
                 let value = values?[field.name]
-                if !field.variants.isEmpty, value == nil { continue }
+                // A branch's field where it is written; one its lines' `when` limits, in their branches.
+                if value == nil, !field.variants.isEmpty || !inBranch(field, holder: values) { continue }
                 let path = prefix.isEmpty ? PathText.quote(field.name) : PathText.member(prefix, field.name)
-                let label = badge(field, lookup: lookup)
+                let read = field.isArray ? nil : member(field, at: path, reads: reads, lookup: lookup)
+                let label = badge(field, lookup: lookup, read: read)
                 let missing = field.isRequired && value == nil
                 if field.isArray {
                     let items = value?.arrayValue ?? []
@@ -107,10 +166,13 @@ enum InstanceRows {
                                                    text: unfolds && !isFolded ? nil : value.map(text), missing: missing),
                         expandable: unfolds, folded: isFolded)
                     guard unfolds, !isFolded else { continue }
-                    let (inner, embedded) = element(field, lookup: lookup)
-                    let kind = String(label.dropLast(2))
+                    let one = element(field, lookup: lookup)
                     for (i, item) in items.enumerated() {
                         let at = "\(path)[\(i)]"
+                        // A union's element is read by its own member, its badge that one's name.
+                        let (inner, embedded) = field.union == nil ? one : element(field, lookup: lookup, at: at, reads: reads)
+                        let kind = field.union == nil ? String(label.dropLast(2))
+                            : embedded.map(named) ?? String(label.dropLast(2))
                         let opens = !inner.isEmpty && depth + 2 < maxDepth && item.asObject != nil
                             && embedded.map { !seen.contains($0.id) } != false
                         let shut = opens && folded.contains(at)
@@ -122,7 +184,7 @@ enum InstanceRows {
                     }
                     continue
                 }
-                let (inner, embedded) = inner(field, lookup: lookup)
+                let (inner, embedded) = inner(field, lookup: lookup, at: path, reads: reads)
                 let unfolds = !inner.isEmpty && depth + 1 < maxDepth
                     && embedded.map { !seen.contains($0.id) } != false
                     && (value == nil || value?.asObject != nil)
@@ -149,16 +211,21 @@ enum InstanceRows {
         var fields = shape.fields
         var here: JSONValue? = card.data
         var out: [String] = []
+        var walked: [String] = []
         for name in PathText.dots(path) {
             let (base, index) = PathNames.placed(name)
             guard let field = fields.first(where: { $0.name == base }) else { return path }
             here = here?.asObject?[base]
-            let (inner, _) = element(field, lookup: lookup)
+            let item = index.flatMap { index in here?.arrayValue.flatMap { $0.indices.contains(index) ? $0[index] : nil } }
+            // A union's value (an element of it) by the member it is read by.
+            let at = (walked + [index == nil ? PathText.quote(base) : name]).joined(separator: ".")
+            walked.append(name)
+            let (inner, _) = element(field, lookup: lookup, at: at, reads: card.unionReads)
             fields = inner
             guard let index else { out.append(name); continue }
-            let item = here?.arrayValue.flatMap { $0.indices.contains(index) ? $0[index] : nil }
             here = item
-            let keys = inner.filter(\.isPk)
+            // A union's elements are told apart by their place: no member's key holds them apart.
+            let keys = field.union == nil ? inner.filter(\.isPk) : []
             let pairs = keys.compactMap { key in
                 item?.asObject?[key.name].flatMap(PathNames.literal).map { "\(PathText.quoteKey(key.name))=\($0)" }
             }
@@ -187,12 +254,23 @@ enum InstanceRows {
 
     /// The fields of a data card's shape along a path (each name as a path writes it), through what
     /// each embeds and, past an array, its element picked (`ports[number=8200].number`,
-    /// `ports[0]`): none past an array with no element picked, or a name the shape does not have.
-    static func fields(along names: [String], of shape: SchemaNode, card: (String) -> SchemaNode?) -> [FieldNode]? {
+    /// `ports[0]`): none past an array with no element picked, or a name the shape does not have. A
+    /// union goes on in the member the value written there is read by (`reads`, by the data card's
+    /// `data`), else in its first member that has the next name — as the core walks it.
+    static func fields(along names: [String], of shape: SchemaNode, card: (String) -> SchemaNode?,
+                       data: JSONValue? = nil, reads: [String: String] = [:]) -> [FieldNode]? {
         var list = shape.fields
         var out: [FieldNode] = []
         var open = false
-        for name in names {
+        // The member a union's written object value at the `i`th name is read by: by its place only
+        // (an element picked by values is the core's to find).
+        func read(_ field: FieldNode, _ i: Int) -> SchemaNode? {
+            let written = Array(names[...i])
+            guard field.union != nil, value(data, at: written)?.asObject != nil else { return nil }
+            let at = written.map(PathText.canonicalStep).joined(separator: ".")
+            return reads[at].flatMap(card)
+        }
+        for (i, name) in names.enumerated() {
             if open { return nil }
             let (base, picked) = PathNames.picked(name)
             guard let field = list.first(where: { $0.name == base }) else { return nil }
@@ -201,7 +279,8 @@ enum InstanceRows {
             open = field.isArray && !picked
             if field.type.isObject {
                 list = field.children
-            } else if field.type.isRef, let target = field.embeds.flatMap(card), target.kind.holdsFields {
+            } else if field.type.isRef, let target = read(field, i) ?? member(field, named: names.indices.contains(i + 1) ? names[i + 1] : nil, card: card),
+                      target.kind.holdsFields {
                 list = target.fields
             } else {
                 list = []

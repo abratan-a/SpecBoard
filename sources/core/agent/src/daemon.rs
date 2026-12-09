@@ -13,9 +13,10 @@
 //! - `{"t":"hello","client":…,"lang":…}` → `{"t":"ready","pid":…,"exe":…,"build":…}`: the app, by
 //!   the name of its machine; what it is told without asking (where MCP listens) is said in `lang`
 //!   (the screen's language), else the machine's
-//! - `{"t":"core","id":n,"request":"…"}` → `{"t":"core","id":n,"answer":"…"}`: a request of the core's
+//! - `{"t":"core","id":n,"request":{…}}` → `{"t":"core","id":n,"answer":{…}}`: a request of the core's
 //!   (`Core::call`), as the app makes it of the core it holds itself, and the core's answer as the
-//!   core wrote it (its keys in their order). Both are the JSON's text (a request may be the object).
+//!   core wrote it (its keys in their order), put in the line as it is and last in it: the app cuts
+//!   it out without reading the line. A request may be the JSON's text too.
 //!   The request goes with the app's machine as its `client`: the windows of two Macs are two
 //!   hands, and what one holds the other waits for (`Who::client`); and with the connection's own
 //!   number as its `connection`: what the core sent it of a project (`project_detail`) is its own,
@@ -120,7 +121,13 @@ thread_local! {
 
 /// An app it holds: the way back to it, and its windows that show this agent's projects.
 pub(crate) struct Client {
-    out: Mutex<UnixStream>,
+    /// The lines to it, written by a thread of its own in the order they were said (`Client::new`),
+    /// so that an app that stops reading keeps no write waiting that tells it; none once let go of.
+    lines: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+    /// The bytes said and not written yet: past `WAITING_MOST`, an app that reads too slowly is let go
+    /// rather than held in memory without end.
+    waiting: Arc<std::sync::atomic::AtomicUsize>,
+    stream: UnixStream,
     pub(crate) seen: Mutex<Seen>,
 }
 
@@ -141,19 +148,78 @@ pub(crate) struct Seen {
 /// The longest a line to an app is waited on before the app is taken to have stopped reading.
 const SAY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The most bytes said to an app and not written yet: what a few of the biggest projects read whole take.
+const WAITING_MOST: usize = 256 << 20;
+
 impl Client {
-    /// Its connection closed both ways.
-    fn close(&self) {
-        let out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = out.shutdown(std::net::Shutdown::Both);
+    /// The way back to the app on `stream`: none when it cannot be written to.
+    fn new(stream: UnixStream) -> Option<Arc<Client>> {
+        let mut writer = stream.try_clone().ok()?;
+        // What it is told is not waited on for long: an app that has stopped reading is let go.
+        let _ = writer.set_write_timeout(Some(SAY_WAIT));
+        let (lines, said) = std::sync::mpsc::channel::<String>();
+        let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let written = waiting.clone();
+        std::thread::spawn(move || {
+            for line in said {
+                let done = writer
+                    .write_all(line.as_bytes())
+                    .and_then(|()| writer.flush());
+                written.fetch_sub(line.len(), Ordering::SeqCst);
+                if done.is_err() {
+                    // Part of the line may be out, and the next would run on from where it was
+                    // cut: closed, its reading thread ends too, and what is said after is refused.
+                    let _ = writer.shutdown(std::net::Shutdown::Both);
+                    break;
+                }
+            }
+        });
+        Some(Arc::new(Client {
+            lines: Mutex::new(Some(lines)),
+            waiting,
+            stream,
+            seen: Mutex::new(Seen::default()),
+        }))
     }
 
-    /// One line to the app; false when it is gone or does not take it in `SAY_WAIT`.
+    /// Its connection closed both ways.
+    fn close(&self) {
+        *self.lines.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    /// One line to the app; false when it is gone, or did not take a line before it in `SAY_WAIT`.
     fn say(&self, message: &Value) -> bool {
-        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        writeln!(out, "{message}")
-            .and_then(|()| out.flush())
-            .is_ok()
+        let mut line = message.to_string();
+        line.push('\n');
+        self.say_line(line)
+    }
+
+    /// The core's answer to the request `id`, put in the line as the core wrote it: its JSON is the
+    /// line's `answer`, not read and written out again (a big project's reading is megabytes).
+    fn say_answer(&self, id: &Value, answer: &str) -> bool {
+        let id = id.to_string();
+        let mut line = String::with_capacity(answer.len() + id.len() + 32);
+        line.push_str(r#"{"t":"core","id":"#);
+        line.push_str(&id);
+        line.push_str(r#","answer":"#);
+        line.push_str(answer);
+        line.push_str("}\n");
+        self.say_line(line)
+    }
+
+    /// A line handed to its writer whole.
+    fn say_line(&self, line: String) -> bool {
+        let lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(out) = lines.as_ref() else {
+            return false;
+        };
+        if self.waiting.fetch_add(line.len(), Ordering::SeqCst) + line.len() > WAITING_MOST {
+            drop(lines);
+            self.close();
+            return false;
+        }
+        out.send(line).is_ok()
     }
 }
 
@@ -424,17 +490,10 @@ fn answer(
     connection: UnixStream,
     path: &Path,
 ) {
-    let Ok(out) = connection.try_clone() else {
+    let Some(client) = connection.try_clone().ok().and_then(Client::new) else {
         return;
     };
-    // What it is told is not waited on for long: an app that has stopped reading is let go
-    // (`Clients::changed`) rather than holding up the writes that tell it.
-    let _ = out.set_write_timeout(Some(SAY_WAIT));
     let reader = CONNECTIONS.fetch_add(1, Ordering::SeqCst).to_string();
-    let client = Arc::new(Client {
-        out: Mutex::new(out),
-        seen: Mutex::new(Seen::default()),
-    });
     let mut id = None;
     let mut name = String::new();
     // The window's readings of a tree, answered apart (see the module's words on `core`): the
@@ -455,7 +514,7 @@ fn answer(
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.call(&request)));
                 match answered {
                     Ok(answer) => {
-                        reading.say(&json!({"t": "core", "id": id, "answer": answer}));
+                        reading.say_answer(&id, &answer);
                     }
                     Err(_) => {
                         reading.close();
@@ -514,7 +573,7 @@ fn answer(
                     ASKING.with(|a| a.set(id));
                     let answer = core.call(&request);
                     ASKING.with(|a| a.set(None));
-                    client.say(&json!({"t": "core", "id": message["id"], "answer": answer}));
+                    client.say_answer(&message["id"], &answer);
                 }
                 // The app's windows that show this agent's projects (none while it does not take
                 // `app_control` from here).

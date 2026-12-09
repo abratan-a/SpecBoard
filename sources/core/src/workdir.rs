@@ -168,7 +168,7 @@ pub(crate) fn take_in(store: &crate::store::Store, shared: &Shared) -> Result<()
                 .map_err(sql)?;
             }
             let mut files = conn
-                .prepare(
+                .prepare_cached(
                     "INSERT INTO temp.work_files (project_id, dir_id, path, is_dir) VALUES (?, ?, ?, ?)",
                 )
                 .map_err(sql)?;
@@ -178,7 +178,7 @@ pub(crate) fn take_in(store: &crate::store::Store, shared: &Shared) -> Result<()
                     .map_err(sql)?;
             }
             let mut reads = conn
-                .prepare(
+                .prepare_cached(
                     "INSERT INTO temp.work_reads (project_id, dir_id, count, dirs, problem, note) VALUES (?, ?, ?, ?, ?, ?)",
                 )
                 .map_err(sql)?;
@@ -220,7 +220,7 @@ pub(crate) fn give_out(
 ) -> Result<(), String> {
     let conn = &store.conn;
     let dirty: Vec<(String, i64)> =
-        match conn.prepare("SELECT project_id, turn FROM temp.work_seen WHERE dirty = 1") {
+        match conn.prepare_cached("SELECT project_id, turn FROM temp.work_seen WHERE dirty = 1") {
             // Nothing was ever read on it.
             Err(_) => return Ok(()),
             Ok(mut stmt) => stmt
@@ -238,7 +238,7 @@ pub(crate) fn give_out(
         let theirs = given.projects.get(&project).map(|r| r.turn);
         if fresher || theirs.is_none() || theirs == Some(had) {
             let files: Vec<(String, String, bool)> = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT dir_id, path, is_dir FROM temp.work_files WHERE project_id = ? ORDER BY dir_id, path",
                 )
                 .map_err(sql)?
@@ -249,7 +249,7 @@ pub(crate) fn give_out(
                 .collect::<Result<_, _>>()
                 .map_err(sql)?;
             let reads: Vec<DirRead> = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT dir_id, count, dirs, problem, note FROM temp.work_reads WHERE project_id = ? ORDER BY dir_id",
                 )
                 .map_err(sql)?
@@ -301,7 +301,7 @@ pub struct Read {
 /// The folder each working directory is bound to on this machine, by its id.
 fn folders(conn: &Connection, project: &str) -> Result<HashMap<String, String>, String> {
     let mut stmt = conn
-        .prepare("SELECT dir_id, folder FROM export_dir_folders WHERE project_id = ?")
+        .prepare_cached("SELECT dir_id, folder FROM export_dir_folders WHERE project_id = ?")
         .map_err(sql)?;
     stmt.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(sql)?
@@ -358,7 +358,7 @@ pub fn read(
         .map_err(sql)?;
         {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "INSERT INTO temp.work_files (project_id, dir_id, path, is_dir) VALUES (?, ?, ?, ?)",
                 )
                 .map_err(sql)?;
@@ -1072,7 +1072,7 @@ pub(crate) fn turn(conn: &Connection, project: &str) -> Result<Option<i64>, Stri
 /// other's.
 pub(crate) fn kept_by(conn: &Connection, project: &str) -> Option<i64> {
     let seen: Option<(i64, i64)> =
-        match conn.prepare("SELECT turn, dirty FROM temp.work_seen WHERE project_id = ?") {
+        match conn.prepare_cached("SELECT turn, dirty FROM temp.work_seen WHERE project_id = ?") {
             Ok(mut stmt) => stmt
                 .query_row([project], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()
@@ -1107,7 +1107,7 @@ fn made_overlay(conn: &Connection, project: &str, mounts: Vec<Mount>) -> Result<
         let mut names: HashMap<String, HashSet<String>> = HashMap::new();
         let mut order: HashMap<String, i64> = HashMap::new();
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT path, is_dir FROM temp.work_files WHERE project_id = ? AND dir_id = ? ORDER BY path",
             )
             .map_err(sql)?;

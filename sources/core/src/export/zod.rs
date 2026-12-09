@@ -73,6 +73,15 @@ fn constant(value: &Value) -> String {
 }
 
 impl Writer<'_, '_> {
+    /// A shape a field embeds, by its name, and whether it is written after the one being written
+    /// (another file's is imported, so later too): read through a getter then.
+    fn refer(&mut self, target: &Card) -> (String, bool) {
+        match self.position.get(&target.id) {
+            None => (self.file.type_name(target), true),
+            Some(&at) => (ident::pascal(&target.name), at >= self.index),
+        }
+    }
+
     fn expr(&mut self, field: &Field, indent: &str) -> (String, bool) {
         if let Some(fixed) = field.fixed() {
             let mut literal = constant(&sorted(fixed));
@@ -88,18 +97,38 @@ impl Writer<'_, '_> {
             return (literal, false);
         }
         let mut deferred = false;
-        let mut text = if field.is_ref() {
+        // An untagged union's shapes, each one of the types it takes.
+        let mut shapes: Vec<String> = Vec::new();
+        let mut text = if field.is_ref() && field.is_union() {
+            let members = crate::tools::unions::members(self.project, field);
+            let names: Vec<String> = members
+                .iter()
+                .map(|target| {
+                    let (name, later) = self.refer(target);
+                    deferred |= later;
+                    name
+                })
+                .collect();
+            match (names.as_slice(), crate::tools::unions::tag(&members)) {
+                ([], _) => "z.unknown()".to_string(),
+                ([one], _) => one.clone(),
+                (_, Some((tag, _))) => format!(
+                    "z.discriminatedUnion({}, [{}])",
+                    ojson::quote(tag),
+                    names.join(", ")
+                ),
+                (_, None) => {
+                    shapes = names.clone();
+                    format!("z.union([{}])", names.join(", "))
+                }
+            }
+        } else if field.is_ref() {
             let id = field.ref_schema_id.as_deref();
             match id.and_then(|id| self.project.card(id)) {
-                Some(target) if !self.position.contains_key(&target.id) => {
-                    // Another file's, imported from it.
-                    deferred = true;
-                    self.file.type_name(target)
-                }
                 Some(target) => {
-                    let at = self.position[&target.id];
-                    deferred = at >= self.index;
-                    ident::pascal(&target.name)
+                    let (name, later) = self.refer(target);
+                    deferred = later;
+                    name
                 }
                 None => "z.unknown()".to_string(),
             }
@@ -112,14 +141,28 @@ impl Writer<'_, '_> {
         } else {
             scalar(&field.kind).to_string()
         };
+        // A number's range, a text's length and patterns hold each element; a count and the rest of the
+        // rules the array.
+        if !field.is_ref() && !field.is_object() {
+            text += &element_checks(field);
+        }
         let element = text.clone();
         if field.is_array {
             text = format!("z.array({text})");
+            for (method, count) in [("min", field.min_items), ("max", field.max_items)] {
+                if let Some(count) = count {
+                    text += &format!(".{method}({count})");
+                }
+            }
         }
         text += &refinements(field);
         // The other types it also takes (`also`): a union with its own, in the order JSON Schema says
         // them.
-        let mut types = vec![text];
+        let mut types = if shapes.is_empty() || field.is_array {
+            vec![text]
+        } else {
+            shapes
+        };
         for t in super::data::type_list("", &field.also, false) {
             let other = match t.as_str() {
                 "string" => "z.string()".to_string(),
@@ -145,8 +188,14 @@ impl Writer<'_, '_> {
         if field.is_nullable {
             text += ".nullable()";
         }
-        if !field.is_required {
-            text += ".optional()";
+        // A default is what an absent value reads as, so only a field that may be absent has one
+        // (a required one says it in a comment).
+        match &field.default_value {
+            Some(default) if !field.is_required => {
+                text += &format!(".default({})", ojson::compact(&sorted(default)));
+            }
+            _ if !field.is_required => text += ".optional()",
+            _ => {}
         }
         (text, deferred)
     }
@@ -167,6 +216,18 @@ impl Writer<'_, '_> {
                 "exportCode.zod.fixed",
                 value = ojson::compact(&sorted(fixed))
             ));
+        }
+        if let Some(default) = field.default_value.as_ref().filter(|_| field.is_required) {
+            notes.push(text!(
+                "exportCode.zod.default",
+                value = ojson::compact(&sorted(default))
+            ));
+        }
+        // A decimal is a text to zod: its range is said, not checked.
+        if field.kind == "decimal"
+            && let Some(range) = super::range_said(field.minimum.as_ref(), field.maximum.as_ref())
+        {
+            notes.push(text!("exportCode.zod.range", range));
         }
         notes.extend(points_at_notes(field));
         notes.extend(self.lines.notes_of(&field.id));
@@ -213,18 +274,39 @@ impl Writer<'_, '_> {
     }
 }
 
-/// The rules self-contained enough to run.
+/// What holds one value, each element's in an array: a number's range (not a decimal's, a text to
+/// zod), a text's length, its patterns.
+fn element_checks(field: &Field) -> String {
+    let mut out = String::new();
+    let bounds = match field.kind.as_str() {
+        "int" | "float" => [
+            ("min", field.minimum.clone()),
+            ("max", field.maximum.clone()),
+        ],
+        "string" | "text" | "url" | "email" => [
+            ("min", field.min_length.map(Value::from)),
+            ("max", field.max_length.map(Value::from)),
+        ],
+        _ => [("min", None), ("max", None)],
+    };
+    for (method, bound) in bounds {
+        if let Some(bound) = bound {
+            out += &format!(".{method}({bound})");
+        }
+    }
+    for regex in super::field_patterns(field) {
+        out += &format!(".regex({})", js_regex_literal(regex));
+    }
+    out
+}
+
+/// The rules over an array self-contained enough to run (a pattern holds each element:
+/// `element_checks`).
 fn refinements(field: &Field) -> String {
     let mut out = String::new();
     for rule in &field.rules {
         let kind = rule_kind(rule);
-        if !COMPILABLE_RULES.contains(&kind) {
-            continue;
-        }
-        if kind == "pattern"
-            && let Some(regex) = rule_string(rule, "regex")
-        {
-            out += &format!(".regex({})", js_regex_literal(regex));
+        if !COMPILABLE_RULES.contains(&kind) || kind == "pattern" {
             continue;
         }
         // Ordering and uniqueness only mean something on arrays.
@@ -436,7 +518,7 @@ pub fn build(project: &Project, file: &mut CodeFile) -> String {
         }));
         let lines = card_lines(project, card);
         parts.extend(lines.head_notes().into_iter().map(Some));
-        let head = ident::doc_comment(&parts, "");
+        let head = ident::doc_comment_lines(&parts, &super::index_notes(card), "");
         if card
             .rules
             .iter()
@@ -457,8 +539,8 @@ pub fn build(project: &Project, file: &mut CodeFile) -> String {
         if let Some(union) = Union::of(card, project) {
             let mut branches = Vec::new();
             for value in &union.values {
-                let mut members: Vec<&Field> = union.shared.clone();
-                members.extend(union.by_value.get(value).cloned().unwrap_or_default());
+                let fields = union.branch(value);
+                let members: Vec<&Field> = fields.iter().map(|f| f.as_ref()).collect();
                 let inner = members
                     .iter()
                     .map(|f| writer.line(f, "    "))

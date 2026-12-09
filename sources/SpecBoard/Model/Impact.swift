@@ -222,9 +222,11 @@ enum Impact {
                     out.append(Location(schemaId: leg.card.id, path: PathText.joinNames(leg.names[...end])))
                 }
             }
-            if enterFinalRef, case .field(let field) = walk.place, field.type.isRef,
-               let target = field.embeds.flatMap({ byId[$0] }) {
-                out.append(Location(schemaId: target.id, path: ""))
+            if enterFinalRef, case .field(let field) = walk.place, field.type.isRef {
+                // Every shape of a union.
+                for id in field.shapeIds {
+                    if let target = byId[id] { out.append(Location(schemaId: target.id, path: "")) }
+                }
             }
             return out
         }
@@ -256,8 +258,9 @@ enum Impact {
                     if !field.children.isEmpty {
                         walk(field.children, in: schemaId, prefix: path, trail: trail)
                     }
-                    if field.type.isRef, let id = field.embeds, let target = byId[id],
-                       entered.insert(id).inserted {
+                    // Into every shape of a union.
+                    for id in field.type.isRef ? field.shapeIds : [] {
+                        guard let target = byId[id], entered.insert(id).inserted else { continue }
                         let into = "\(trail) → \(directory.full(target))"
                         let root = Location(schemaId: id, path: "")
                         if out[root] == nil { out[root] = into }

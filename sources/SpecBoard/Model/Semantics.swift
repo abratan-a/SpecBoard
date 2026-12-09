@@ -223,7 +223,7 @@ func schemaPaths(_ schemas: [SchemaNode], id: String, limit: Int = pathCeiling,
         let deeper = chain.union([schemaId])
         for other in schemas {
             walkFields(other.fields) { field, path, _ in
-                guard field.type.isRef, field.embeds == schemaId else { return }
+                guard field.type.isRef, field.embeds == schemaId || field.union?.contains(where: { $0.id == schemaId }) == true else { return }
                 expand(other.id, path + suffix, deeper)
             }
         }

@@ -64,7 +64,7 @@ struct WorkDirProperties: View {
                             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                         if lines != dir.exclude { model.setWorkDir(section.id, ["exclude": lines]) }
                     }
-                    .id("\(dir.id)|exclude|\(dir.exclude.joined(separator: ","))")
+                    .id("\(dir.id)|exclude")
                     .disabled(!editable)
                 }
                 PropertyRow("files", help: L10n[.Properties.workDirFilesHelp]) {

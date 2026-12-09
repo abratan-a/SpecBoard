@@ -120,7 +120,7 @@ struct GroupProperties: View {
                 set(value)
             }
             .frame(width: 52)
-            .id("group-\(key)-\(ref.view)-\(group.name)-\(cells)")
+            .id("group-\(key)-\(ref.view)-\(group.name)")
         } else {
             Text("\(cells)").font(.app(11.5, design: .monospaced))
         }

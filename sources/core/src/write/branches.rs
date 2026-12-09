@@ -65,7 +65,7 @@ impl Tx<'_> {
     ) -> Result<Option<(String, String)>, String> {
         let mut stmt = self
             .conn()
-            .prepare("SELECT id, name FROM branches WHERE project_id = ? ORDER BY sort_order, created_at, name")
+            .prepare_cached("SELECT id, name FROM branches WHERE project_id = ? ORDER BY sort_order, created_at, name")
             .map_err(db)?;
         let all = stmt
             .query_map([project], |r| {
@@ -165,7 +165,7 @@ impl Tx<'_> {
             .map_err(db)?;
         let mut stmt = self
             .conn()
-            .prepare("SELECT id, doc FROM card_docs WHERE project_id = ? AND branch_id = '' AND removed = 0")
+            .prepare_cached("SELECT id, doc FROM card_docs WHERE project_id = ? AND branch_id = '' AND removed = 0")
             .map_err(db)?;
         let rows = stmt
             .query_map([project], |r| {
@@ -230,7 +230,7 @@ impl Tx<'_> {
         let ids: Vec<String> = {
             let mut stmt = self
                 .conn()
-                .prepare("SELECT id FROM branches WHERE project_id = ? AND name LIKE ?")
+                .prepare_cached("SELECT id FROM branches WHERE project_id = ? AND name LIKE ?")
                 .map_err(db)?;
             stmt.query_map(params![project, format!("{RESULT_PREFIX}%")], |r| r.get(0))
                 .map_err(db)?
@@ -474,7 +474,7 @@ impl Tx<'_> {
         let gone: Vec<String> = {
             let mut stmt = self
                 .conn()
-                .prepare(
+                .prepare_cached(
                     "SELECT b.id FROM branches b WHERE b.project_id = ?1 AND b.archived_at IS NOT NULL
                      AND NOT EXISTS (SELECT 1 FROM commits c JOIN commit_lines l ON l.commit_id = c.id
                                      WHERE c.project_id = ?1 AND c.branch_id = '' AND c.reverted = 0

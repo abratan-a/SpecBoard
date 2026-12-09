@@ -19,6 +19,10 @@ nonisolated final class AgentCore: @unchecked Sendable {
     /// What the daemon said to the lines about the hub asked by number (`askHub`).
     private var hubAnswers: [Int: [String: Any]] = [:]
     private var ended = false
+    /// How many bytes of lines the daemon has sent: what a test weighs a reading by, on the wire.
+    private var receivedBytes = 0
+    /// How many times a caller has waited for answers (`waits`), and the most requests waited for at once.
+    private var waited = 0, mostWaiting = 0
     /// What `attach` said on its standard error, read as it comes — a pipe not read fills (64 KB)
     /// and stops the writer, and with it the way — and only its end kept (`saidLimit`).
     private var said = Data()
@@ -49,8 +53,8 @@ nonisolated final class AgentCore: @unchecked Sendable {
     /// says when that changes or when asked (`tellHub`).
     var onHub: (@Sendable ([String: Any]) -> Void)?
     /// `app_control` the daemon hands to this app for one of its windows: the call's number, its
-    /// arguments and caller (both JSON), answered with `answerApp`.
-    var onApp: (@Sendable (Int, String, String) -> Void)?
+    /// arguments and caller (both JSON), and the number of the window it chose, answered with `answerApp`.
+    var onApp: (@Sendable (Int, String, String, Int?) -> Void)?
     /// A map the daemon asks this app to draw for `as: picture`: the call's number and the request
     /// (JSON), answered with `answerPicture`. Asked of this app whatever window it shows.
     var onPicture: (@Sendable (Int, String) -> Void)?
@@ -109,23 +113,42 @@ nonisolated final class AgentCore: @unchecked Sendable {
     /// A request of the core's (its JSON's text), and the core's answer as it wrote it. Throws when
     /// the way is gone, or no answer comes in `timeout`.
     func call(_ request: String, timeout: TimeInterval = 120) throws -> String {
-        let done = DispatchSemaphore(value: 0)
+        try callMany([request], timeout: timeout)[0]
+    }
+
+    /// Requests of the core's that need no answer of one another, all written before any answer is waited
+    /// for — one wait on the way for them all, not one each — and the core's answers as it wrote them, in
+    /// the order asked. Throws when the way is gone, or an answer does not come in `timeout`.
+    func callMany(_ requests: [String], timeout: TimeInterval = 120) throws -> [String] {
+        var asked: [(id: Int, done: DispatchSemaphore)] = []
         guarding.lock()
         if ended {
             guarding.unlock()
             throw CoreClient.Refusal(L10n.text(.Model.agentLostNow, in: Language.current))
         }
-        let id = next
-        next += 1
-        waiting[id] = done
+        for _ in requests {
+            let done = DispatchSemaphore(value: 0)
+            asked.append((next, done))
+            waiting[next] = done
+            next += 1
+        }
+        waited += 1
+        mostWaiting = max(mostWaiting, waiting.count)
         guarding.unlock()
-        send(["t": "core", "id": id, "request": request])
-        let timedOut = done.wait(timeout: .now() + timeout) == .timedOut
+        for (request, ask) in zip(requests, asked) { sendCore(ask.id, request) }
+        let deadline = DispatchTime.now() + timeout
+        var timedOut = false
+        for ask in asked where !timedOut {
+            timedOut = ask.done.wait(timeout: deadline) == .timedOut
+        }
         guarding.lock()
-        waiting[id] = nil
-        let answer = answers.removeValue(forKey: id)
+        let answered = asked.map { ask -> String? in
+            waiting[ask.id] = nil
+            return answers.removeValue(forKey: ask.id)
+        }
         guarding.unlock()
-        if let answer { return answer }
+        let all = answered.compactMap { $0 }
+        if all.count == requests.count { return all }
         throw CoreClient.Refusal(timedOut ? L10n.text(.Model.agentNoAnswer(Int(timeout)), in: Language.current)
                                           : L10n.text(.Model.agentLostWhileWaiting, in: Language.current))
     }
@@ -236,9 +259,30 @@ nonisolated final class AgentCore: @unchecked Sendable {
     private func send(_ message: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: Self.framed(message), options: [.withoutEscapingSlashes])
         else { return }
+        write(data)
+    }
+
+    /// A request of the core's (its JSON's text) as the line's `request`, put in as it is: the daemon reads
+    /// the line once, not the request's text again.
+    private func sendCore(_ id: Int, _ request: String) {
+        write(Self.coreLine(id, request))
+    }
+
+    /// The line that carries request `id` (its JSON's text) as it is, with the screen's language as every line has.
+    nonisolated static func coreLine(_ id: Int, _ request: String, language: String = Language.current) -> Data {
+        guard var line = try? JSONSerialization.data(withJSONObject: framed(["t": "core", "id": id], language: language),
+                                                     options: [.withoutEscapingSlashes]) else { return Data() }
+        line.removeLast()
+        line.append(contentsOf: #","request":"#.utf8)
+        line.append(contentsOf: request.utf8)
+        line.append(contentsOf: "}".utf8)
+        return line
+    }
+
+    private func write(_ line: Data) {
         writing.lock()
         defer { writing.unlock() }
-        try? input.fileHandleForWriting.write(contentsOf: data + Data([0x0A]))
+        try? input.fileHandleForWriting.write(contentsOf: line + Data([0x0A]))
     }
 
     /// The daemon's lines read as they come, for as long as the way lasts — each read and what is read
@@ -272,7 +316,78 @@ nonisolated final class AgentCore: @unchecked Sendable {
         }
     }
 
+    /// How many bytes of lines the daemon has sent since the way was taken.
+    var received: Int {
+        guarding.lock()
+        defer { guarding.unlock() }
+        return receivedBytes
+    }
+
+    /// How many times a caller has waited for the core's answers: once for a request alone, once for those
+    /// sent together.
+    var waits: Int {
+        guarding.lock()
+        defer { guarding.unlock() }
+        return waited
+    }
+
+    /// The most requests that were waited for at once.
+    var mostAtOnce: Int {
+        guarding.lock()
+        defer { guarding.unlock() }
+        return mostWaiting
+    }
+
+    /// The core's answer a `core` line carries, and the request's number; nil for a line of another kind.
+    nonisolated static func coreAnswer(in line: Data) -> (id: Int, answer: String)? {
+        if let cut = cutAnswer(line) { return cut }
+        guard let message = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+              message["t"] as? String == "core", let id = message["id"] as? Int,
+              let answer = answerText(message["answer"]) else { return nil }
+        return (id, answer)
+    }
+
+    /// The front of a `core` line as the daemon writes it, up to the request's number.
+    private static let coreFront = Array(#"{"t":"core","id":"#.utf8)
+    /// What comes between the number and the answer.
+    private static let answerFront = Array(#","answer":"#.utf8)
+
+    /// The answer cut out of a `core` line as the daemon writes it (`{"t":"core","id":n,"answer":{…}}`, the
+    /// answer last): the core's JSON as it wrote it, not read here — a big project's reading is megabytes,
+    /// read once where it is used. Nil for a line of any other shape.
+    nonisolated static func cutAnswer(_ line: Data) -> (id: Int, answer: String)? {
+        guard line.starts(with: coreFront), line.last == UInt8(ascii: "}") else { return nil }
+        var at = line.startIndex + coreFront.count
+        var id = 0
+        let digits = at
+        while at < line.endIndex, at - digits < 18, (0x30...0x39).contains(line[at]) {
+            id = id * 10 + Int(line[at] - 0x30)
+            at += 1
+        }
+        guard at > digits, line[at...].starts(with: answerFront) else { return nil }
+        // The core answers with an object; an answer written out as text is read whole.
+        let from = at + answerFront.count, to = line.endIndex - 1
+        guard from < to, line[from] == UInt8(ascii: "{") else { return nil }
+        return (id, String(decoding: line[from..<to], as: UTF8.self))
+    }
+
+    /// An answer as a line read whole carries it: the JSON's text, or the JSON itself written out again.
+    private static func answerText(_ answer: Any?) -> String? {
+        if let text = answer as? String { return text }
+        guard let answer, JSONSerialization.isValidJSONObject(answer),
+              let data = try? JSONSerialization.data(withJSONObject: answer, options: [.withoutEscapingSlashes])
+        else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     private func receive(_ line: Data) {
+        guarding.lock()
+        receivedBytes += line.count + 1
+        guarding.unlock()
+        if let (id, answer) = Self.cutAnswer(line) {
+            answered(id, answer)
+            return
+        }
         guard let message = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
         switch message["t"] as? String {
         case "ready":
@@ -283,11 +398,7 @@ nonisolated final class AgentCore: @unchecked Sendable {
             greeted.signal()
         case "core":
             guard let id = message["id"] as? Int else { return }
-            guarding.lock()
-            let done = waiting[id]
-            if done != nil { answers[id] = message["answer"] as? String ?? "" }
-            guarding.unlock()
-            done?.signal()
+            answered(id, Self.answerText(message["answer"]) ?? "")
         case "changed":
             guard let notice = message["notice"] as? String else { return }
             onChanged?(notice, message["own"] as? Bool ?? false)
@@ -306,7 +417,8 @@ nonisolated final class AgentCore: @unchecked Sendable {
             if message["t"] as? String == "hub" { onHub?(message) }
         case "app":
             guard let id = message["id"] as? Int else { return }
-            onApp?(id, message["arguments"] as? String ?? "{}", message["caller"] as? String ?? "null")
+            onApp?(id, message["arguments"] as? String ?? "{}", message["caller"] as? String ?? "null",
+                   message["window"] as? Int)
         case "picture":
             guard let id = message["id"] as? Int else { return }
             onPicture?(id, message["request"] as? String ?? "{}")
@@ -319,6 +431,15 @@ nonisolated final class AgentCore: @unchecked Sendable {
         default:
             break
         }
+    }
+
+    /// The core's answer to request `id`, handed to whoever waits for it.
+    private func answered(_ id: Int, _ answer: String) {
+        guarding.lock()
+        let done = waiting[id]
+        if done != nil { answers[id] = answer }
+        guarding.unlock()
+        done?.signal()
     }
 
     private func finish() {

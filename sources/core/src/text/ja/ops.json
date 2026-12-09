@@ -4,6 +4,7 @@
   "ops.error.needs": "{op} には {key}（{what}）が要ります",
   "ops.error.notProjectFile": "プロジェクトのファイルとして読めません",
   "ops.error.projectNotFound": "プロジェクトが見つかりません",
+  "ops.error.writtenWhileMoving": "移している間に書き込みがありました。もう一度移してください",
   "ops.what.aiMergeOn": "承認なしで入れるか",
   "ops.what.bundle": "project_bundle のレスポンス",
   "ops.what.commitSeq": "コミットの番号",

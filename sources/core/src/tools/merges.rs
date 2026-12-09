@@ -211,6 +211,11 @@ pub(crate) fn said(
             .and_then(|l| l.get(0).cloned())
             .unwrap_or_else(|| value.clone());
     }
+    // The lines from one field that embed (`e:<field>`): each as a single one is said.
+    if unit.starts_with("e:") {
+        let doc = serde_json::json!({ "connections": value.clone() });
+        return crate::kinds::connections_to_wire(&doc, &resolver).unwrap_or_else(|| value.clone());
+    }
     // A key of the card's own: its section by its path.
     if unit == "section"
         && let Some(id) = value.as_str()

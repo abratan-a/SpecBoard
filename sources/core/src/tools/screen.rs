@@ -14,12 +14,12 @@ use crate::mcp::Output;
 use crate::ops::{number, text, tree};
 use crate::store::{BOARD, Composition, Over, OverRow, Reader, Store, sql};
 use crate::write::{Tx, Who, db};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The requests of this module.
-const KNOWN: [&str; 27] = [
+const KNOWN: [&str; 28] = [
     "projects",
     "embed_diagram",
     "sequence_chart",
@@ -27,6 +27,7 @@ const KNOWN: [&str; 27] = [
     "document_parts",
     "branches",
     "branch_marks",
+    "card_compare",
     "layout",
     "workdir_detail",
     "writing_rules",
@@ -171,6 +172,13 @@ impl Core {
                 // paths (`Seen::project`): a link into one is a link, not struck through.
                 let files = crate::workdir::overlay(&store.conn, project)?;
                 document_parts(&detail, main.as_ref(), files.as_deref(), request)
+            }
+            // A card the branch changed, against what it copied: read when the window compares it.
+            "card_compare" => {
+                let store = self.reading()?;
+                let (project, tree) = tree(&store, request, op)?;
+                let card = text(request, "card", op, &text!("screen.what.cardId"))?;
+                card_compare(&store.reader(), project, tree, card)
             }
             "branch_marks" | "commit_changes" | "cut_cost" | "section_positions" => {
                 let store = self.reading()?;
@@ -639,7 +647,7 @@ fn projects(conn: &Connection) -> Result<Value, String> {
     let counts = super::ProjectCounts::of(conn)?;
     let public: HashSet<String> = {
         let mut stmt = conn
-            .prepare("SELECT project_id FROM project_public")
+            .prepare_cached("SELECT project_id FROM project_public")
             .map_err(sql)?;
         stmt.query_map([], |r| r.get::<_, String>(0))
             .map_err(sql)?
@@ -647,7 +655,7 @@ fn projects(conn: &Connection) -> Result<Value, String> {
             .map_err(sql)?
     };
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, name, slug, description, created_at, updated_at, tag_groups, archived_at, locked_at, ai_merge, export_language FROM projects ORDER BY name ASC",
         )
         .map_err(sql)?;
@@ -700,7 +708,7 @@ fn projects(conn: &Connection) -> Result<Value, String> {
 /// The project's branches, in their order (`listBranches`, `BranchInfo`).
 fn branches(conn: &Connection, project: &str) -> Result<Value, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, project_id, name, sort_order, created_at, archived_at FROM branches WHERE project_id = ? AND name NOT LIKE '~%' ORDER BY sort_order, created_at, name",
         )
         .map_err(sql)?;
@@ -735,6 +743,7 @@ fn branch_marks(reader: &Reader, project: &str, tree: &str) -> Result<Value, Str
     let mut ids = super::branches::DiffIds::default();
     let mut gone = crate::screen_detail::none_gone();
     let mut main_moved = 0;
+    let mut parts = Map::new();
     if !tree.is_empty() && !crate::store::is_own_tree(tree) {
         let diff = super::branches::branch_diff(reader, project, tree, false)?;
         let composed = reader.compose(project, Some(tree))?;
@@ -754,6 +763,15 @@ fn branch_marks(reader: &Reader, project: &str, tree: &str) -> Result<Value, Str
             &diff.ids.sections_removed,
         )?;
         main_moved = diff.main_moved();
+        for (id, doc, base) in own_copies(reader, project, tree)? {
+            if !diff.ids.changed.contains(&id) {
+                continue;
+            }
+            let said = crate::write::unit_parts(false, &base, &doc);
+            if !said.is_empty() {
+                parts.insert(id, Value::Array(said));
+            }
+        }
         ids = diff.ids;
     }
     Ok(json!({
@@ -766,6 +784,94 @@ fn branch_marks(reader: &Reader, project: &str, tree: &str) -> Result<Value, Str
         "sectionsRemoved": ids.sections_removed,
         "gone": gone,
         "mainMoved": main_moved,
+        "parts": parts,
+    }))
+}
+
+/// A card's id, its document now and as the branch copied it from main.
+type OwnCopy = (String, Map<String, Value>, Map<String, Value>);
+
+/// The cards a branch holds a copy of from main and has not removed.
+fn own_copies(reader: &Reader, project: &str, tree: &str) -> Result<Vec<OwnCopy>, String> {
+    let mut stmt = reader
+        .conn
+        .prepare_cached(
+            "SELECT id, doc, base FROM card_docs WHERE project_id = ? AND branch_id = ? \
+             AND removed = 0 AND base IS NOT NULL ORDER BY rowid",
+        )
+        .map_err(sql)?;
+    let rows = stmt
+        .query_map([project, tree], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, doc, base)| {
+            Some((
+                id,
+                crate::store::parse(doc.as_deref())?,
+                crate::store::parse(base.as_deref())?,
+            ))
+        })
+        .collect())
+}
+
+/// A card the branch changed, against what it copied from main (`card_compare`,
+/// `specboard://SpecBoard/Docs/Design:CoreApi`): the copy as the screen reads a card, what changed unit by unit as
+/// a merge takes them, and whether main changed it too since. A card the branch made has nothing to
+/// be compared with; one it holds no change to is not changed. main and the board have no main to
+/// differ from.
+fn card_compare(reader: &Reader, project: &str, tree: &str, card: &str) -> Result<Value, String> {
+    if tree.is_empty() || crate::store::is_own_tree(tree) {
+        return Err(text!("screen.compare.branchNeeded"));
+    }
+    let own: Option<(i64, Option<String>, Option<String>)> = reader
+        .conn
+        .query_row(
+            "SELECT removed, doc, base FROM card_docs WHERE project_id = ? AND branch_id = ? AND id = ?",
+            [project, tree, card],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(sql)?;
+    let Some((removed, doc, base)) = own else {
+        return Ok(json!({"changed": false}));
+    };
+    let (Some(doc), true) = (crate::store::parse(doc.as_deref()), removed == 0) else {
+        return Ok(json!({"changed": false}));
+    };
+    let Some(copied) = crate::store::parse(base.as_deref()) else {
+        return Ok(json!({"made": true}));
+    };
+    let parts = crate::write::unit_parts(false, &copied, &doc);
+    if parts.is_empty() {
+        return Ok(json!({"changed": false}));
+    }
+    let in_main: Option<Option<String>> = reader
+        .conn
+        .query_row(
+            "SELECT doc FROM card_docs WHERE project_id = ? AND branch_id = '' AND id = ? AND removed = 0",
+            [project, card],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    let main_changed = in_main
+        .flatten()
+        .and_then(|d| crate::store::parse(Some(&d)))
+        != Some(copied);
+    Ok(json!({
+        "changed": true,
+        "base": crate::screen_detail::based(reader, project, tree, card)?,
+        "parts": parts,
+        "mainChanged": main_changed,
     }))
 }
 
@@ -1018,7 +1124,7 @@ fn section_positions(conn: &Connection, project: &str, tree: &str) -> Result<Val
     let mut cards: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     let mut ghosts: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT view, item_kind, item, x, y, pinned FROM places WHERE project_id = ?1 AND branch_id = ?2 AND item_kind IN ('card', 'section') AND view <> '' AND x IS NOT NULL AND y IS NOT NULL AND view NOT IN (SELECT id FROM card_docs WHERE project_id = ?1)",
         )
         .map_err(sql)?;

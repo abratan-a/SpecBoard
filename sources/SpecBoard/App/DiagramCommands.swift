@@ -32,6 +32,11 @@ struct DiagramActions {
     /// The app's settings closed, back to what was under them (⌘W, as their 「閉じる」 and Esc); nil while they are
     /// not on screen.
     var closeSettings: (() -> Void)? = nil
+    /// The find bar of the tab in front (`AppModel.find`): opened (⌘F), nil where the tab is not a document
+    /// read nor a file's text; stepped on (⌘G, ⇧⌘G), nil while it has found nothing.
+    var find: (() -> Void)? = nil
+    var findNext: (() -> Void)? = nil
+    var findPrevious: (() -> Void)? = nil
 }
 
 /// What ⌘W does (`DiagramCommands.closeKey`).
@@ -49,6 +54,9 @@ enum MenuKeys {
     static let textLarger = KeyboardShortcut("+", modifiers: [.command, .option])
     static let textSmaller = KeyboardShortcut("-", modifiers: [.command, .option])
     static let textActual = KeyboardShortcut("0", modifiers: [.command, .option])
+    static let find = KeyboardShortcut("f", modifiers: .command)
+    static let findNext = KeyboardShortcut("g", modifiers: .command)
+    static let findPrevious = KeyboardShortcut("g", modifiers: [.command, .shift])
 }
 
 /// The two ways the map on screen is put in order, each nil where it cannot run now: what the band's 「整列」 and
@@ -125,6 +133,17 @@ struct DiagramCommands: Commands {
             }
         }
         CommandGroup(after: .pasteboard) {
+            // The app's own find, the only one in the menu: ⌘F, ⌘G and ⇧⌘G are these three's alone.
+            Divider()
+            Button(L10n[.Docs.findCommand]) { diagram?.find?() }
+                .keyboardShortcut(MenuKeys.find)
+                .disabled(diagram?.find == nil)
+            Button(L10n[.Docs.findNextCommand]) { diagram?.findNext?() }
+                .keyboardShortcut(MenuKeys.findNext)
+                .disabled(diagram?.findNext == nil)
+            Button(L10n[.Docs.findPreviousCommand]) { diagram?.findPrevious?() }
+                .keyboardShortcut(MenuKeys.findPrevious)
+                .disabled(diagram?.findPrevious == nil)
             Divider()
             Button(L10n[.Root.arrangeTidy]) { diagram?.tidy?() }
                 .disabled(diagram?.tidy == nil)
@@ -219,5 +238,19 @@ struct FoldedList: View {
         }
         .padding(.vertical, 8)
         .frame(width: 320, alignment: .leading)
+    }
+}
+
+/// 「全体を表示」 on a diagram's band: the menu's 全体を表示 where the diagram is, as a big one is lost in once zoomed in.
+struct FitButton: View {
+    var diagram: DiagramZoom
+
+    var body: some View {
+        Button { diagram.fit() } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+        }
+        .buttonStyle(.borderless)
+        .help(L10n[.Diagram.helpFit])
+        .accessibilityLabel(L10n[.Diagram.helpFit])
     }
 }

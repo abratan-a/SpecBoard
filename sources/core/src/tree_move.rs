@@ -21,7 +21,9 @@ use serde_json::{Map, Value};
 /// Every project of the store moved.
 pub fn move_all(conn: &Connection) -> Result<(), String> {
     let projects: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM projects").map_err(sql)?;
+        let mut stmt = conn
+            .prepare_cached("SELECT id FROM projects")
+            .map_err(sql)?;
         stmt.query_map([], |r| r.get(0))
             .map_err(sql)?
             .collect::<Result<_, _>>()
@@ -178,7 +180,7 @@ pub fn move_project(conn: &Connection, project: &str) -> Result<(), String> {
     }
     let branches: Vec<String> = {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id FROM branches WHERE project_id = ? ORDER BY sort_order, created_at, id",
             )
             .map_err(sql)?;

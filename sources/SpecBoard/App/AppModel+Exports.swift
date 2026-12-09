@@ -121,21 +121,70 @@ extension AppModel {
     /// The exports read again, each in full, and the files they write marked by their cards in the
     /// working directories' sections.
     func readExportSettings() {
+        exportsReadAtOnce += 1
+        guard let core, let projectId = detail?.project.id else {
+            putExports(ExportsRead(exports: [], problems: [L10n[.Common.problemNoProject]]))
+            return
+        }
+        putExports(Self.exportsRead(core, project: projectId))
+    }
+
+    /// The exports read again off the main thread, put in once read: one reading at a time, and once more
+    /// after it when asked for meanwhile. Not put in when another project is open by then, or the exports were
+    /// read at once meanwhile (`readExportSettings`): what is there is newer.
+    func readExportsLater() {
+        guard let core, let projectId = detail?.project.id else { return }
+        guard !exportsReading else {
+            exportsAgain = true
+            return
+        }
+        exportsReading = true
+        let atOnce = exportsReadAtOnce
+        let back = Handed(value: WeakModel(self))
+        DispatchQueue.global(qos: .userInitiated).async {
+            let read = Self.exportsRead(core, project: projectId)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let model = back.value.model else { return }
+                    model.exportsReading = false
+                    if model.exportsReadAtOnce == atOnce, model.detail?.project.id == projectId, model.core === core {
+                        model.putExports(read)
+                    }
+                    if model.exportsAgain {
+                        model.exportsAgain = false
+                        model.readExportsLater()
+                    }
+                }
+            }
+        }
+    }
+
+    /// The exports of `project`, each in full, read from its core: on any thread.
+    nonisolated static func exportsRead(_ core: CoreClient, project: String) -> ExportsRead {
         do {
             // The list says each export by its counts; only its name is taken from it.
-            // Against each export's own folder on the machine the project is kept on (`[default]`).
-            let listed = try JSONDecoder().decode(
-                ExportsListed.self,
-                from: Data(try exportTool("export_read", Self.defaultFolders).compact().utf8))
+            let listed = try exportRead(core, project, as: ExportsListed.self)
             let names = listed.exports.map(\.name)
-            exports = names.isEmpty
+            return names.isEmpty
                 ? ExportsRead(exports: [], problems: listed.problems ?? [])
-                : try JSONDecoder().decode(
-                    ExportsRead.self,
-                    from: Data(try exportTool("export_read", target: names, Self.defaultFolders).compact().utf8))
+                : try exportRead(core, project, target: names, as: ExportsRead.self)
         } catch {
-            exports = ExportsRead(exports: [], problems: [ErrorText.said(error)])
+            return ExportsRead(exports: [], problems: [ErrorText.said(error)])
         }
+    }
+
+    /// `export_read` as the window runs it — on main's exports whatever tree is open, against each export's
+    /// own folder on the machine the project is kept on (`defaultFolders`) — its answer read as `T`.
+    private nonisolated static func exportRead<T: Decodable>(_ core: CoreClient, _ project: String,
+                                                             target: [String]? = nil, as type: T.Type) throws -> T {
+        var arguments: [String: Any] = ["project": project, "targetdir": "[default]"]
+        if let target { arguments["target"] = target }
+        return try CoreClient.decoded(ToolJSON<T>.self, reading: core.reply("tool", ["name": "export_read", "arguments": arguments])).json
+    }
+
+    /// The exports put in, and the files they write marked by their cards in the working directories' sections.
+    func putExports(_ read: ExportsRead) {
+        exports = read
         var marks: [String: ExportMark] = [:]
         for export in exports.exports {
             for file in export.files {
@@ -309,4 +358,9 @@ enum ExportWriter {
         var errorDescription: String?
         init(_ message: String) { errorDescription = message }
     }
+}
+
+/// What a tool answers with data, as the core's `tool` request carries it: the data (`json`).
+nonisolated private struct ToolJSON<T: Decodable>: Decodable {
+    var json: T
 }

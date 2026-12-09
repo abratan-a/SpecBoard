@@ -148,12 +148,13 @@ pub(crate) const CARD_KINDS: [&str; 20] = [
 /// The keys of a card's value that only some kinds take, each with those kinds. Every other key of
 /// the card's form is every kind's (where it sits and its size are every boxed card's): the topics
 /// of `card_create` and `card_update` say those, and a kind's topic its own.
-const KIND_KEYS: [(&str, &[&str]); 38] = [
+const KIND_KEYS: [(&str, &[&str]); 39] = [
     ("fields", &["entity", "value"]),
     ("rules", &["entity", "value"]),
     ("absentFields", &["entity", "value"]),
     ("discriminator", &["entity", "value"]),
     ("face", &["entity", "value"]),
+    ("indexes", &["entity"]),
     ("standalone", &["value", "enum"]),
     ("values", &["enum"]),
     ("open", &["enum"]),

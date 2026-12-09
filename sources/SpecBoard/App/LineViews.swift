@@ -237,6 +237,14 @@ struct LineList: View {
         model.connecting = Connecting(source: source)
     }
 
+    /// The line written from the panel's つなぐ: つなぐ closed, and the keys given to the diagram. The panel shows the
+    /// line picked now, so a field of the panel the keys were in goes with what it showed and the window would hold
+    /// them itself — the next Tab going to the navigator's search — while the line is picked on the diagram.
+    static func connected(_ model: AppModel) {
+        model.connecting = nil
+        model.giveKeysToDiagram()
+    }
+
     var body: some View {
         let refs = model.lines(leaving: source)
         // A card picked: what leaves its fields and rows too, by where each leaves, so the
@@ -318,7 +326,7 @@ struct LineList: View {
                          arrowEdge: .leading) {
                     if let connecting = model.connecting {
                         ConnectView(model: model, source: connecting.source, target: connecting.target) {
-                            model.connecting = nil
+                            Self.connected(model)
                         }
                         .id(connecting.id)
                     }
@@ -587,7 +595,7 @@ struct LineFieldControl: View {
                         : field.fieldtype == "number" ? Double(said).map(JSONValue.number) ?? .string(said) : .string(said)
                     model.setLineField(ref, field.name, written)
                 }
-                .id("line-field-\(ref.card)-\(ref.id)-\(field.name)-\(value?.display ?? "")")
+                .id("line-field-\(ref.card)-\(ref.id)-\(field.name)")
             } else {
                 Text(value.map { $0.stringValue ?? $0.display } ?? "—").foregroundStyle(value == nil ? .tertiary : .primary)
                     .textSelection(.enabled)

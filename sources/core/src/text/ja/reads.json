@@ -47,7 +47,7 @@
   "reads.lines.shape": "lines は {from, to} です（行の番号は 1 から）",
   "reads.lines.stray": "lines に {stray} は書けません（from・to）",
   "reads.lines.toBefore": "lines.to が lines.from より前です",
-  "reads.markdown.cannotRead": "as: markdown で読めるのはドキュメント（structdoc・freedoc・stackdoc とそのバージョン）・note・表（table）と flow です（{card} は {kind}）",
+  "reads.markdown.cannotRead": "as: markdown で読めるのは {kinds} です（structdoc は項目、stackdoc はバージョンだけでも。{card} は {kind}）",
   "reads.places.ghost": "include の places は goal のコンテンツマップの箱です（{path} はカードのゴーストです）。ゴースト自身の箱は include: [\"at\"]、セクションの図の箱は section_read の include: [\"places\"]",
   "reads.places.notCard": "include の places は goal のコンテンツマップの箱です（{path} はフィールドなどで、箱がありません）。セクションの図の箱は section_read の include: [\"places\"]",
   "reads.places.notMapped": "include の places は goal のコンテンツマップの箱です（{card} は {kind}）。カード自身の箱は include: [\"at\"]、セクションの図の箱は section_read の include: [\"places\"]",

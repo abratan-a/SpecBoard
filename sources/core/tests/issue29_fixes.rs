@@ -210,7 +210,11 @@ fn a_card_that_can_be_sized_is_made_with_its_size() {
         json!({"target": "Schemas:Memo", "value": {"kind": "note", "body": "x",
             "topLeft": {"x": 30, "y": 30}, "size": {"w": 21, "h": 13}}}),
     );
-    let read = ok(&core, "card_read", json!({"target": "Schemas:Memo"}));
+    let read = ok(
+        &core,
+        "card_read",
+        json!({"target": "Schemas:Memo", "value": {"include": ["at"]}}),
+    );
     assert_eq!(read["size"], json!({"w": 21, "h": 13}), "{read}");
     // A size said wrongly is refused, and nothing is made half way.
     let said = refused(
@@ -240,7 +244,7 @@ fn a_list_can_leave_the_bodies_out() {
     let with = ok(
         &core,
         "card_list",
-        json!({"value": {"section": "Docs", "kind": "note"}}),
+        json!({"value": {"section": "Docs", "kind": "note", "include": ["fields"]}}),
     );
     assert!(
         with["cards"]
@@ -253,7 +257,7 @@ fn a_list_can_leave_the_bodies_out() {
     let without = ok(
         &core,
         "card_list",
-        json!({"value": {"section": "Docs", "kind": "note", "body": false}}),
+        json!({"value": {"section": "Docs", "kind": "note", "include": ["fields"], "body": false}}),
     );
     let cards = without["cards"].as_array().unwrap();
     assert!(!cards.is_empty(), "{without}");

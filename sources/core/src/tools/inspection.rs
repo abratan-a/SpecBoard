@@ -48,7 +48,7 @@ impl Group {
 }
 
 /// Every group, in the order they are said.
-pub(crate) const GROUPS: [Group; 22] = [
+pub(crate) const GROUPS: [Group; 24] = [
     Group {
         name: "brokenPaths",
         info: false,
@@ -202,6 +202,20 @@ pub(crate) const GROUPS: [Group; 22] = [
         label: "inspection.group.untestedScenarios.label",
         fix: "inspection.group.untestedScenarios.fix",
         keys: &[],
+    },
+    Group {
+        name: "uncoveredRules",
+        info: true,
+        label: "inspection.group.uncoveredRules.label",
+        fix: "inspection.group.uncoveredRules.fix",
+        keys: &[],
+    },
+    Group {
+        name: "restatedConditions",
+        info: true,
+        label: "inspection.group.restatedConditions.label",
+        fix: "inspection.group.restatedConditions.fix",
+        keys: &["when"],
     },
 ];
 
@@ -425,6 +439,10 @@ fn problem_of(group: &Group, row: &Map<String, Value>) -> String {
             )
         ),
         "untestedScenarios" => text!("inspection.problem.untestedScenarios"),
+        "uncoveredRules" => text!("inspection.problem.uncoveredRules"),
+        "restatedConditions" => {
+            text!("inspection.problem.restatedConditions", when = text("when"))
+        }
         _ => row
             .get("problem")
             .and_then(Keyed::from_json)
@@ -594,9 +612,9 @@ pub(crate) fn items(seen: &Seen, reader: &crate::store::Reader) -> Result<Vec<It
     // card's head, which covers every scenario.
     for card in seen.detail.schemas.iter().filter(|c| c.kind == "spec") {
         let tested = |from: &str| {
-            card.connections
-                .iter()
-                .any(|l| l.line == crate::kinds::TESTED_BY && l.from == from)
+            card.connections.iter().any(|l| {
+                l.line == crate::kinds::TESTED_BY && crate::pathtext::is_row(&l.from, from)
+            })
         };
         if tested("") {
             continue;
@@ -612,6 +630,7 @@ pub(crate) fn items(seen: &Seen, reader: &crate::store::Reader) -> Result<Vec<It
             }
         }
     }
+    rows.extend(unchecked_rules(&project, &seen.detail.schemas));
     let done = done_cards(seen);
     // Stable: in a group, as the check found them.
     rows.sort_by_key(|(name, _)| GROUPS.iter().position(|g| g.name == *name));
@@ -657,10 +676,140 @@ pub(crate) fn items(seen: &Seen, reader: &crate::store::Reader) -> Result<Vec<It
     Ok(out)
 }
 
+/// What the flows' rules leave unchecked, in the tree's order: the rows of the documents a flow
+/// follows (its lines of `rules`) that say a rule — a text or a table, inside the item the line goes
+/// to, or anywhere in the document when it goes to its head — that no scenario's steps or note name
+/// (the row, or an item it is in) and no line of `testedBy` goes from (from the row, an item it is
+/// in, or the document's head); and the conditions of those flows that name no path, saying a rule
+/// over in words of their own. A rule said in two places can come apart unseen: said once and
+/// pointed at, it cannot.
+fn unchecked_rules(
+    project: &crate::export::Project,
+    cards: &[std::sync::Arc<crate::model::Card>],
+) -> Vec<(&'static str, Map<String, Value>)> {
+    use crate::export::paths::WrittenPath;
+    // Where a path lands when it is a structdoc's: the document's id and the names down to a row.
+    type Landing = (String, Vec<String>);
+    let landing = |path: &str, base: &str| -> Option<Landing> {
+        let written = WrittenPath::new(path)?;
+        let doc = project.find(&written.card, base)?;
+        (doc.kind == "structdoc").then(|| (doc.id.clone(), written.names))
+    };
+    let within = |row: &[String], above: &[String]| row.starts_with(above);
+    let mut out = Vec::new();
+    // The flows that follow rules, each with where its lines go.
+    let mut followed: Vec<(&crate::model::Card, Vec<Landing>)> = Vec::new();
+    for flow in cards.iter().filter(|c| c.kind == "flow") {
+        let base = project.section_of(flow);
+        let goes: Vec<Landing> = flow
+            .notes
+            .iter()
+            .filter_map(|path| landing(path, &base))
+            .collect();
+        if !flow.notes.is_empty() {
+            followed.push((&**flow, goes));
+        }
+    }
+    // What the scenarios name, by document.
+    let mut named: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+    for spec in cards.iter().filter(|c| c.kind == "spec") {
+        let base = project.section_of(spec);
+        for link in super::facts::links(spec) {
+            if link.kind != super::facts::LinkKind::Mentions || link.row.is_empty() {
+                continue;
+            }
+            if let Some((doc, names)) = landing(&link.path, &base) {
+                named.entry(doc).or_default().push(names);
+            }
+        }
+    }
+    for doc in cards.iter().filter(|c| c.kind == "structdoc") {
+        let rules: Vec<(&crate::model::Card, &Vec<String>)> = followed
+            .iter()
+            .flat_map(|(flow, goes)| {
+                goes.iter()
+                    .filter(|(to, _)| *to == doc.id)
+                    .map(move |(_, names)| (*flow, names))
+            })
+            .collect();
+        if rules.is_empty() {
+            continue;
+        }
+        let tested: Vec<Vec<String>> = doc
+            .connections
+            .iter()
+            .filter(|l| l.line == crate::kinds::TESTED_BY)
+            .map(|l| {
+                if l.from.is_empty() {
+                    Vec::new()
+                } else {
+                    crate::pathtext::names(&l.from)
+                }
+            })
+            .collect();
+        let named = named.get(&doc.id);
+        super::facts::walk_format(&doc.rows, &mut |row, path, _| {
+            if row.kind != "text" && row.kind != "table" {
+                return;
+            }
+            let mut flows: Vec<String> = Vec::new();
+            for (flow, above) in &rules {
+                let full = project.full(flow);
+                if within(path, above) && !flows.contains(&full) {
+                    flows.push(full);
+                }
+            }
+            let covered = named
+                .into_iter()
+                .flatten()
+                .any(|n| !n.is_empty() && within(path, n))
+                || tested.iter().any(|t| within(path, t));
+            if flows.is_empty() || covered {
+                return;
+            }
+            let mut item = Map::new();
+            item.insert(
+                "at".into(),
+                format!(
+                    "{}.{}",
+                    project.full(doc),
+                    crate::pathtext::join_names(path.iter().map(String::as_str))
+                )
+                .into(),
+            );
+            item.insert("flows".into(), flows.into());
+            out.push(("uncoveredRules", item));
+        });
+    }
+    for (flow, _) in &followed {
+        for node in flow.nodes.iter().filter(|n| n.kind == "eval") {
+            for branch in &node.branches {
+                let names_a_path = crate::notetext::refs(&branch.when)
+                    .iter()
+                    .any(|r| r.kind == crate::notetext::Kind::Place);
+                if names_a_path {
+                    continue;
+                }
+                let mut item = Map::new();
+                item.insert(
+                    "at".into(),
+                    crate::pathtext::member(&project.full(flow), &node.name).into(),
+                );
+                item.insert("when".into(), branch.when.clone().into());
+                item.insert("next".into(), branch.next.clone().into());
+                out.push(("restatedConditions", item));
+            }
+        }
+    }
+    out
+}
+
 /// The project's marks, by item id.
 pub(crate) fn marks(conn: &Connection, project: &str) -> Result<HashMap<String, Mark>, String> {
     let mut stmt = conn
-        .prepare("SELECT id, grp, print, reason, by, at FROM inspection_marks WHERE project_id = ?")
+        .prepare_cached(
+            "SELECT id, grp, print, reason, by, at FROM inspection_marks WHERE project_id = ?",
+        )
         .map_err(crate::store::sql)?;
     let rows = stmt
         .query_map([project], |r| {
@@ -1225,6 +1374,8 @@ mod tests {
                 "review",
                 "codeChanged",
                 "untestedScenarios",
+                "uncoveredRules",
+                "restatedConditions",
             ]
         );
         let info: Vec<&str> = GROUPS.iter().filter(|g| g.info).map(|g| g.name).collect();
@@ -1238,7 +1389,9 @@ mod tests {
                 "overlaps",
                 "review",
                 "codeChanged",
-                "untestedScenarios"
+                "untestedScenarios",
+                "uncoveredRules",
+                "restatedConditions"
             ]
         );
     }

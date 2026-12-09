@@ -334,7 +334,9 @@ struct Rule: Codable, Hashable, Sendable {
     func string(_ name: String) -> String? { params[name]?.stringValue }
 }
 
-/// Params each known kind requires. Anything else is accepted as-is.
+/// What each kind of rule the core knows must say (`params`) and what else it may (`optional`; `field` and `note`
+/// any may): the core's `KNOWN_RULES`, which a core test holds this table to. A kind it does not know is kept as it
+/// is written.
 struct KnownRule {
     var params: [String]
     var optional: [String] = []
@@ -344,11 +346,11 @@ struct KnownRule {
 /// Computed on each use: the notes follow the screen's language.
 var knownRules: [String: KnownRule] {
     [
-        "sortedBy": .init(params: [], optional: ["field", "order"], note: L10n[.Model.ruleSortedBy]),
-        "uniqueBy": .init(params: [], optional: ["field"], note: L10n[.Model.ruleUniqueBy]),
+        "sortedBy": .init(params: [], optional: ["by", "keys", "order"], note: L10n[.Model.ruleSortedBy]),
+        "uniqueBy": .init(params: [], optional: ["by", "keys"], note: L10n[.Model.ruleUniqueBy]),
         "requiredIf": .init(params: ["when", "then"], note: L10n[.Model.ruleRequiredIf]),
         "absentIf": .init(params: ["when", "then"], note: L10n[.Model.ruleAbsentIf]),
-        "derivedFrom": .init(params: ["from"], optional: ["note"], note: L10n[.Model.ruleDerivedFrom]),
+        "derivedFrom": .init(params: ["from"], note: L10n[.Model.ruleDerivedFrom]),
         "monotonicPerKey": .init(params: ["keys"], note: L10n[.Model.ruleMonotonicPerKey]),
         "chainedBy": .init(params: ["field"], note: L10n[.Model.ruleChainedBy]),
         "memberOf": .init(params: ["target"], note: L10n[.Model.ruleMemberOf]),
@@ -489,6 +491,19 @@ struct FieldNode: Codable, Hashable, Identifiable, Sendable {
     /// embed line from this field goes (`connections`, a card ghost's id when written
     /// through one). Read from the lines, not kept with the field.
     var embeds: String? = nil
+    /// A field one of several shapes (`specboard://SpecBoard/Docs/Design:CardKinds`「形どうしの和」):
+    /// every card its embed lines reach, in their order (the first is `embeds`), each with the value
+    /// of its card's discriminator it is the shape for (`when`); nil for a field of one shape. Read
+    /// from the lines, as `embeds` is.
+    var union: [FieldMember]? = nil
+    /// The cards whose shapes it is, in its lines' order: a union's members — one two lines reach (for
+    /// two values of the discriminator) once — else the one it embeds.
+    var shapeIds: [String] {
+        guard let union else { return embeds.map { [$0] } ?? [] }
+        var out: [String] = []
+        for member in union where !out.contains(member.id) { out.append(member.id) }
+        return out
+    }
     var isArray: Bool
     var isRequired: Bool
     /// Whether `null` is a legal value. Orthogonal to `isRequired`: presence and
@@ -500,6 +515,17 @@ struct FieldNode: Codable, Hashable, Identifiable, Sendable {
     var isNullable: Bool
     /// Fixed value this field always carries. `.null`/nil means "no constant".
     var constValue: JSONValue?
+    /// What its values are held to besides its type (`specboard://SpecBoard/Docs/Design:CardKinds`): the value
+    /// it takes when none is given, a number's lowest and highest (a decimal's as its text is a number),
+    /// a text's fewest and most characters and a list's fewest and most elements; nil for none. Optional
+    /// as `also` is.
+    var defaultValue: JSONValue? = nil
+    var minimum: JSONValue? = nil
+    var maximum: JSONValue? = nil
+    var minLength: Int? = nil
+    var maxLength: Int? = nil
+    var minItems: Int? = nil
+    var maxItems: Int? = nil
     var isUnique: Bool
     var isPk: Bool
     /// The value's rules in words: format, unit, range, what empty and null mean
@@ -515,6 +541,14 @@ struct FieldNode: Codable, Hashable, Identifiable, Sendable {
     var sortOrder: Int
     /// Populated for `type == .object` — the nested schema's own fields.
     var children: [FieldNode]
+}
+
+/// One shape of a union field: the card an embed line from it reaches, and, when the line says it,
+/// the value of the card's discriminator (`field`) it is the shape for (`equals`).
+struct FieldMember: Codable, Hashable, Sendable {
+    var id: String
+    var field: String? = nil
+    var equals: String? = nil
 }
 
 struct EnumValue: Codable, Hashable, Identifiable, Sendable {
@@ -628,10 +662,17 @@ struct SchemaNode: Codable, Hashable, Identifiable, Sendable {
     /// For a data card its shape draws as a list of records: the rows the core worked out (`listFace` of
     /// `project_detail`'s card). Out of the coding keys for the same reason as `uses`.
     var listFace: ListFace? = nil
+    /// For a data card: the member each of its union values is read by, by the value's place as its
+    /// rows name it (`payment`, `items[0]`) — the core's pick (`unionReads` of `project_detail`'s card),
+    /// so the window draws what the core counts. Out of the coding keys for the same reason as `uses`.
+    var unionReads: [String: String] = [:]
     /// For an entity or a value: its list face as written (`face`, `specboard://SpecBoard/Docs/Design:CardKinds`
     /// 「データの一覧の顔」), shown in the property panel, written over MCP. Out of the coding keys for the same
     /// reason as `uses`.
     var shapeFace: JSONValue? = nil
+    /// For an entity: its indexes over its fields (`indexes`), in the order written. Out of the coding keys for
+    /// the same reason as `uses`.
+    var indexes: [EntityIndex] = []
     /// For a table (`table`): its rules as its document keeps them (`within`・`where`・`columns`・`sort`・
     /// `unnest`), and the table they build now as Markdown (the core's, `tableMarkdown`). Out of the coding
     /// keys for the same reason as `uses`.
@@ -760,6 +801,26 @@ struct SchemaNode: Codable, Hashable, Identifiable, Sendable {
         case id, projectId, name, label, kind, description, tags, metadata, rules,
              absentFields, discriminator, enumOpen, posX, posY, pinned, sortOrder, fields,
              values
+    }
+}
+
+/// An entity's index: the fields it is over, in its order (a nested one as `a.b`), and whether no two records may
+/// share their values.
+nonisolated struct EntityIndex: Decodable, Hashable, Sendable {
+    var fields: [String]
+    var unique = false
+
+    private enum CodingKeys: String, CodingKey { case fields, unique }
+
+    init(fields: [String], unique: Bool = false) {
+        self.fields = fields
+        self.unique = unique
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fields = try c.decode([String].self, forKey: .fields)
+        unique = try c.decodeIfPresent(Bool.self, forKey: .unique) ?? false
     }
 }
 
@@ -1162,9 +1223,10 @@ nonisolated struct Nesting: Hashable, Sendable {
 func canNest(_ schema: SchemaNode, lookup: SchemaLookup) -> Bool {
     var found = false
     walkFields(schema.fields) { field, _, _ in
-        guard !found, field.type.isRef, let id = field.embeds,
-              let target = lookup(id), target.kind != .entity else { return }
-        found = true
+        guard !found, field.type.isRef else { return }
+        // A union nests when any member would.
+        found = field.shapeIds
+            .contains { lookup($0).map { $0.kind != .entity } ?? false }
     }
     return found
 }

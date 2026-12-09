@@ -196,7 +196,9 @@ impl App {
         loop {
             let line = self.line();
             if line["t"] == "core" && line["id"] == id {
-                return serde_json::from_str(line["answer"].as_str().unwrap()).unwrap();
+                // Put in as the core wrote it, not as text.
+                assert!(line["answer"].is_object(), "{line}");
+                return line["answer"].clone();
             }
             assert!(line["t"] == "changed", "{line}");
         }
@@ -661,6 +663,74 @@ fn app_control_goes_to_the_app_whose_window_it_is() {
     );
 
     drop(imac);
+    drop(macbook);
+    assert_eq!(run(&home, &["stop"]).0, 0);
+}
+
+/// One app's windows, told in one message, are each named by the Mac and the window's number, in the
+/// order the app told them; a call goes to the window it names (or the nearest), with its number.
+#[test]
+fn one_apps_windows_are_listed_and_named_one_by_one() {
+    let home = home(0);
+    let (mut macbook, ready) = App::attach(&home);
+    let port = ready["mcp"]["port"].as_u64().unwrap() as u16;
+    let made = macbook
+        .core(json!({"op": "tool", "name": "project_create", "arguments": {"project": "見える"}}));
+    assert!(made.get("error").is_none(), "{made}");
+    let seen = macbook.core(json!({"op": "projects"}))["result"]["projects"][0]["id"].clone();
+    let key = macbook.core(
+        json!({"op": "access_key_create", "name": "AI", "permits": {"app_control": "allow"}}),
+    );
+    let value = key["result"]["value"].as_str().unwrap().to_string();
+    macbook.core(json!({"op": "access_grant", "key": key["result"]["key"]["id"], "project": seen, "level": "read"}));
+    macbook.send(&json!({"t": "windows", "windows": [
+        {"window": 2, "project": seen, "branch": "main", "section": "Docs", "card": null, "front": true},
+        {"window": 1, "project": seen, "branch": "main", "section": "Schemas", "card": null, "front": false}]}));
+    macbook.core(json!({"op": "projects"}));
+
+    let call = move |arguments: Value| -> Value {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "app_control", "arguments": arguments}});
+        let (status, _, said) = post(port, Some(&value), &body.to_string(), &[]);
+        assert_eq!(status, 200, "{said}");
+        let reply: Value = serde_json::from_str(&said).unwrap();
+        let text = reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        json!({"text": text, "isError": reply["result"]["isError"]})
+    };
+
+    let listed = call(json!({"op": "windows"}));
+    let text = listed["text"].as_str().unwrap();
+    let second = text.find("MacBook:2");
+    let first = text.find("MacBook:1");
+    assert!(
+        second.is_some() && first.is_some() && second < first,
+        "{listed}"
+    );
+
+    // A call with no window: the nearest, the one told first; one naming a window: that one.
+    for (value, number) in [(json!({}), 2), (json!({"window": "MacBook:1"}), 1)] {
+        let asking = std::thread::spawn({
+            let call = call.clone();
+            move || call(json!({"op": "state", "project": "見える", "value": value}))
+        });
+        let handed = macbook.next_of("app");
+        assert_eq!(handed["window"], number, "{handed}");
+        macbook.send(&json!({"t": "app", "id": handed["id"], "answer": r#"{"json":{}}"#}));
+        let answered = asking.join().unwrap();
+        assert_ne!(answered["isError"], true, "{answered}");
+    }
+
+    let refused = call(json!({"op": "state", "value": {"window": "MacBook:3"}}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    let said = refused["text"].as_str().unwrap();
+    let there = said.find("There are:").unwrap_or(usize::MAX);
+    let named_two = said.find("MacBook:2").unwrap_or(0);
+    let named_one = said.find("MacBook:1").unwrap_or(0);
+    assert!(there < named_two && there < named_one, "{refused}");
+
     drop(macbook);
     assert_eq!(run(&home, &["stop"]).0, 0);
 }
@@ -1306,6 +1376,44 @@ fn healthz_takes_no_body_and_a_connection_with_no_key_is_closed_after_its_answer
         matches!(stream.read(&mut [0u8; 1]), Ok(0)),
         "the connection is still held"
     );
+}
+
+#[test]
+fn an_answer_on_a_connection_about_to_close_says_so() {
+    let home = home(0);
+    let (mut app, ready) = App::attach(&home);
+    let port = ready["mcp"]["port"].as_u64().unwrap() as u16;
+    let key = app.core(json!({"op": "access_key_create", "name": "AI"}))["result"]["value"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    // A client reuses a connection kept alive: one closed after a refusal or a keyless answer must
+    // not say it is kept, or the client's next request is sent on a closed socket.
+    for (key, path, status) in [
+        (Some("spk_0123456789abcdef0123456789abcdef"), "/mcp", 401),
+        (None, "/mcp", 401),
+        (None, "/healthz", 200),
+    ] {
+        let bearer = key.map(|k| format!("Bearer {k}"));
+        let mut headers = vec![("content-type", "application/json")];
+        if let Some(bearer) = &bearer {
+            headers.push(("authorization", bearer.as_str()));
+        }
+        let (got, head, _) = http(
+            port,
+            if path == "/healthz" { "GET" } else { "POST" },
+            path,
+            &headers,
+            if path == "/healthz" { "" } else { ping },
+        );
+        assert_eq!(got, status, "{path}");
+        assert!(head.contains("connection: close"), "{path}: {head}");
+    }
+    // Answered with a key of the store's, it is kept for the next request.
+    let (got, head, _) = post(port, Some(&key), ping, &[]);
+    assert_eq!(got, 200);
+    assert!(head.contains("connection: keep-alive"), "{head}");
 }
 
 #[test]

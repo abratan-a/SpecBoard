@@ -172,7 +172,7 @@ enum ListFaceRows {
             if row.fold.isEmpty {
                 let seen = Set([shape?.id, element?.shape?.id].compactMap { $0 })
                 out += InstanceRows.tree(tree, values: item?.asObject, depth: 1, prefix: row.at, seen: seen,
-                                         lookup: lookup, folded: folded)
+                                         lookup: lookup, folded: folded, reads: card.unionReads)
             } else {
                 for (i, line) in row.fold.enumerated() {
                     out.append(CardRow(path: foldPath(row.at, i), depth: 1 + line.depth, field: nil, value: nil,

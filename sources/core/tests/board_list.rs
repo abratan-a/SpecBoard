@@ -285,7 +285,7 @@ fn a_project_file_before_14_has_its_goals_fields_named_in_english() {
         .unwrap()
         .to_string();
     let mut file: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(file["version"], 35);
+    assert_eq!(file["version"], 37);
     // As 13 wrote it.
     file["version"] = 13.into();
     let ship = file["board"]["cards"]
@@ -338,7 +338,7 @@ fn a_project_file_before_14_has_its_goals_fields_named_in_english() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(again["version"], 35);
+    assert_eq!(again["version"], 37);
     let ship = again["board"]["cards"]
         .as_array()
         .unwrap()
